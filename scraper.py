@@ -44,8 +44,15 @@ AI_KEYWORDS = (
 )
 
 
-def is_trash_meta(title: str, subject: str, views: int, recommend: int, comments: int) -> bool:
-    """목록 단계에서 명백한 어그로/똥글 판별 (True면 수집 제외)"""
+def is_trash_meta(
+    title: str,
+    subject: str,
+    views: int,
+    recommend: int,
+    comments: int,
+    is_fluid: bool,
+) -> bool:
+    """목록 수치(조회·추천·댓글 비율)로 어그로/똥글 판별 (True면 제외)"""
     t_clean = title.strip()
     t_lower = t_clean.lower()
 
@@ -53,22 +60,25 @@ def is_trash_meta(title: str, subject: str, views: int, recommend: int, comments
     if any(bad in t_lower for bad in SPAM_KEYWORDS):
         return True
 
-    # 유익한 말머리나 AI 핵심 키워드가 있으면 완화
     is_quality_topic = (
         any(s in subject for s in GOOD_SUBJECTS)
         or any(k in t_lower for k in AI_KEYWORDS)
     )
 
-    # 2. 의미 없는 초단문 제목 차단 (4자 이하, 단 AI 키워드 예외)
+    # 2. 4글자 이하 초단문 제목 차단 (AI 핵심 키워드/유익 말머리 예외)
     if len(t_clean) <= 4 and not is_quality_topic:
         return True
 
-    # 3. 댓글 폭격 분탕글 차단 (댓글이 추천의 2.5배 초과 & 댓글 15개 이상)
-    if comments >= 15 and comments > (recommend + 1) * 2.5:
+    # 3. 댓글 폭격 분탕글 차단 (예: 추천 5, 댓글 22 -> 댓글이 추천의 2배 초과)
+    if comments >= 10 and comments > (recommend + 1) * 2.0:
         return True
 
-    # 4. 조회수만 높고 추천이 극히 적은 낚시글 차단 (조회 150 이상 & 추천율 1.2% 미만)
-    if views >= 150 and (recommend / views) < 0.012 and not is_quality_topic:
+    # 4. 조회수 대비 추천율 저조 낚시글 차단 (예: 조회 330, 추천 5 -> 1.51% < 2.0%)
+    if views >= 150 and (recommend / views) < 0.02 and not is_quality_topic:
+        return True
+
+    # 5. 유동닉(IP 표시) 작성글은 추천수 최소 3개 이상일 때만 허용 (일상 똥글 방지)
+    if is_fluid and recommend < 3 and not is_quality_topic:
         return True
 
     return False
@@ -101,8 +111,8 @@ def parse_dc_date(date_el):
     return now_utc.isoformat()
 
 
-def fetch_post_content(gal_id: str, post_no: int, recommend: int, title: str, subject: str):
-    """정상 본문이면 문자열 반환, 삭제되었거나 비추천/저품질 똥글이면 None 반환"""
+def fetch_post_content(gal_id: str, post_no: int, title: str, subject: str):
+    """정상 본문이면 문자열 반환, 삭제되었거나 알맹이 없는 똥글이면 None 반환"""
     view_url = f"https://gall.dcinside.com/mgallery/board/view/?id={gal_id}&no={post_no}"
     try:
         resp = requests.get(view_url, headers=HEADERS, timeout=12)
@@ -114,32 +124,23 @@ def fetch_post_content(gal_id: str, post_no: int, recommend: int, title: str, su
             return None
 
         soup = BeautifulSoup(resp.text, "html.parser")
-
-        # 1. 본문 비추천 수 체크 (비추천이 많으면 똥글로 간주해 제외)
-        down_el = soup.select_one("p.down_num, span.down_num")
-        if down_el:
-            down_txt = re.sub(r"[^\d]", "", down_el.get_text(strip=True))
-            down_num = int(down_txt) if down_txt.isdigit() else 0
-            if down_num >= 5 and down_num > max(recommend, 1) * 0.35:
-                return None
-
         body_el = soup.select_one("div.write_div")
         if not body_el:
             return ""
 
-        # 이미지나 외부 링크 포함 여부 확인 (짤방/링크 공유글 보호)
+        # 이미지나 외부 링크 포함 여부 확인 (짤방/자료 링크 공유글 보호)
         has_media_or_link = bool(body_el.select("img, a[href]"))
 
         for tag in body_el.select("script, style, .og-div"):
             tag.decompose()
         text = re.sub(r"\s+", " ", body_el.get_text(" ", strip=True))
 
-        # 2. 이미지/링크도 없고 본문이 40자 미만인 한 줄짜리 똥글 차단
+        # 이미지/링크도 없고 본문이 50자 미만인 1~2줄짜리 똥글 차단
         is_quality_topic = (
             any(s in subject for s in GOOD_SUBJECTS)
             or any(k in title.lower() for k in AI_KEYWORDS)
         )
-        if len(text) < 40 and not has_media_or_link and not is_quality_topic:
+        if len(text) < 50 and not has_media_or_link and not is_quality_topic:
             return None
 
         return text[:1500]
@@ -173,7 +174,7 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
         if not title_el:
             continue
 
-        # 댓글 수 먼저 추출 후 span 제거
+        # 댓글 수 추출 후 span 제거
         comments = 0
         reply_box = title_el.select_one("span.reply_num")
         if reply_box:
@@ -185,14 +186,16 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
 
         writer_el = row.select_one("td.gall_writer")
         author = writer_el.get("data-nick", "") if writer_el else ""
+        # data-ip 값이 존재하면 유동닉
+        is_fluid = bool(writer_el.get("data-ip")) if writer_el else True
 
         rec_el = row.select_one("td.gall_recommend")
         view_el = row.select_one("td.gall_count")
         recommend = int(rec_el.get_text(strip=True)) if rec_el and rec_el.get_text(strip=True).isdigit() else 0
         views = int(view_el.get_text(strip=True)) if view_el and view_el.get_text(strip=True).isdigit() else 0
 
-        # 목록 단계 똥글/어그로 1차 필터링
-        if is_trash_meta(title, subject, views, recommend, comments):
+        # 목록 단계 똥글/어그로 필터링
+        if is_trash_meta(title, subject, views, recommend, comments, is_fluid):
             continue
 
         date_el = row.select_one("td.gall_date")
@@ -298,7 +301,6 @@ def main():
                 content = fetch_post_content(
                     p["gallery_id"],
                     p["post_no"],
-                    p["recommend"],
                     p["title"],
                     p["subject"],
                 )
