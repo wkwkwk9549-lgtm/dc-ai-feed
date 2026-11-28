@@ -317,7 +317,7 @@ def main():
         if deleted_during_fetch:
             supabase.table("dc_posts").delete().in_("id", deleted_during_fetch).execute()
 
-        remove_vanished_posts(g["id"], valid_posts)
+       #remove_vanished_posts(g["id"], valid_posts)
         print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {new_content_count}건, 삭제/필터 제외: {len(deleted_during_fetch)}건)")
         time.sleep(1.0)
 
