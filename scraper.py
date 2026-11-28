@@ -31,6 +31,48 @@ DELETED_MARKERS = (
     "정상적인 접근이 아닙니다",
 )
 
+# 똥글/어그로 필터 설정
+SPAM_KEYWORDS = (
+    "싱갤", "실베", "주갤", "야갤", "설거지", "한녀", "한남",
+    "펨코", "개드립", "에펨", "폰허브", "야동", "섹스",
+)
+GOOD_SUBJECTS = ("정보", "번역", "뉴스", "분석", "논문", "리뷰", "팁")
+AI_KEYWORDS = (
+    "gpt", "claude", "gemini", "llm", "ai", "모델", "논문", "로컬",
+    "api", "에이전트", "벤치", "딥시크", "deepseek", "엔비디아", "nvidia",
+    "오픈소스", "프롬프트", "파인튜닝", "rag", "mcp", "클로드", "제미나이",
+)
+
+
+def is_trash_meta(title: str, subject: str, views: int, recommend: int, comments: int) -> bool:
+    """목록 단계에서 명백한 어그로/똥글 판별 (True면 수집 제외)"""
+    t_clean = title.strip()
+    t_lower = t_clean.lower()
+
+    # 1. 분탕/외부 갤러리 어그로 키워드 차단
+    if any(bad in t_lower for bad in SPAM_KEYWORDS):
+        return True
+
+    # 유익한 말머리나 AI 핵심 키워드가 있으면 완화
+    is_quality_topic = (
+        any(s in subject for s in GOOD_SUBJECTS)
+        or any(k in t_lower for k in AI_KEYWORDS)
+    )
+
+    # 2. 의미 없는 초단문 제목 차단 (4자 이하, 단 AI 키워드 예외)
+    if len(t_clean) <= 4 and not is_quality_topic:
+        return True
+
+    # 3. 댓글 폭격 분탕글 차단 (댓글이 추천의 2.5배 초과 & 댓글 15개 이상)
+    if comments >= 15 and comments > (recommend + 1) * 2.5:
+        return True
+
+    # 4. 조회수만 높고 추천이 극히 적은 낚시글 차단 (조회 150 이상 & 추천율 1.2% 미만)
+    if views >= 150 and (recommend / views) < 0.012 and not is_quality_topic:
+        return True
+
+    return False
+
 
 def parse_dc_date(date_el):
     now_utc = datetime.now(timezone.utc)
@@ -59,8 +101,8 @@ def parse_dc_date(date_el):
     return now_utc.isoformat()
 
 
-def fetch_post_content(gal_id: str, post_no: int):
-    """정상 본문이면 문자열 반환, 삭제된 글이면 None 반환"""
+def fetch_post_content(gal_id: str, post_no: int, recommend: int, title: str, subject: str):
+    """정상 본문이면 문자열 반환, 삭제되었거나 비추천/저품질 똥글이면 None 반환"""
     view_url = f"https://gall.dcinside.com/mgallery/board/view/?id={gal_id}&no={post_no}"
     try:
         resp = requests.get(view_url, headers=HEADERS, timeout=12)
@@ -72,12 +114,34 @@ def fetch_post_content(gal_id: str, post_no: int):
             return None
 
         soup = BeautifulSoup(resp.text, "html.parser")
+
+        # 1. 본문 비추천 수 체크 (비추천이 많으면 똥글로 간주해 제외)
+        down_el = soup.select_one("p.down_num, span.down_num")
+        if down_el:
+            down_txt = re.sub(r"[^\d]", "", down_el.get_text(strip=True))
+            down_num = int(down_txt) if down_txt.isdigit() else 0
+            if down_num >= 5 and down_num > max(recommend, 1) * 0.35:
+                return None
+
         body_el = soup.select_one("div.write_div")
         if not body_el:
             return ""
+
+        # 이미지나 외부 링크 포함 여부 확인 (짤방/링크 공유글 보호)
+        has_media_or_link = bool(body_el.select("img, a[href]"))
+
         for tag in body_el.select("script, style, .og-div"):
             tag.decompose()
         text = re.sub(r"\s+", " ", body_el.get_text(" ", strip=True))
+
+        # 2. 이미지/링크도 없고 본문이 40자 미만인 한 줄짜리 똥글 차단
+        is_quality_topic = (
+            any(s in subject for s in GOOD_SUBJECTS)
+            or any(k in title.lower() for k in AI_KEYWORDS)
+        )
+        if len(text) < 40 and not has_media_or_link and not is_quality_topic:
+            return None
+
         return text[:1500]
     except Exception as e:
         print(f"[{gal_id}_{post_no}] 본문 수집 실패: {e}")
@@ -108,9 +172,15 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
         title_el = row.select_one("td.gall_tit a")
         if not title_el:
             continue
+
+        # 댓글 수 먼저 추출 후 span 제거
+        comments = 0
         reply_box = title_el.select_one("span.reply_num")
         if reply_box:
+            c_txt = re.sub(r"[^\d]", "", reply_box.get_text(strip=True))
+            comments = int(c_txt) if c_txt.isdigit() else 0
             reply_box.decompose()
+
         title = re.sub(r"\s+", " ", title_el.get_text(strip=True))
 
         writer_el = row.select_one("td.gall_writer")
@@ -120,6 +190,10 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
         view_el = row.select_one("td.gall_count")
         recommend = int(rec_el.get_text(strip=True)) if rec_el and rec_el.get_text(strip=True).isdigit() else 0
         views = int(view_el.get_text(strip=True)) if view_el and view_el.get_text(strip=True).isdigit() else 0
+
+        # 목록 단계 똥글/어그로 1차 필터링
+        if is_trash_meta(title, subject, views, recommend, comments):
+            continue
 
         date_el = row.select_one("td.gall_date")
         created_at = parse_dc_date(date_el)
@@ -192,7 +266,7 @@ def main():
     for g in GALLERIES:
         try:
             posts = fetch_gallery(g["id"], g["name"], pages=(1, 2))
-            print(f"[{g['name']}] {len(posts)}건 목록 수집 완료")
+            print(f"[{g['name']}] 1차 필터 통과 {len(posts)}건 수집 완료")
         except Exception as e:
             print(f"[{g['name']}] 목록 수집 오류: {e}")
             continue
@@ -221,7 +295,13 @@ def main():
                 p["content"] = prev["content"]
                 valid_posts.append(p)
             else:
-                content = fetch_post_content(p["gallery_id"], p["post_no"])
+                content = fetch_post_content(
+                    p["gallery_id"],
+                    p["post_no"],
+                    p["recommend"],
+                    p["title"],
+                    p["subject"],
+                )
                 if content is None:
                     deleted_during_fetch.append(p["id"])
                 else:
@@ -236,7 +316,7 @@ def main():
             supabase.table("dc_posts").delete().in_("id", deleted_during_fetch).execute()
 
         remove_vanished_posts(g["id"], valid_posts)
-        print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {new_content_count}건, 삭제 제외: {len(deleted_during_fetch)}건)")
+        print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {new_content_count}건, 삭제/필터 제외: {len(deleted_during_fetch)}건)")
         time.sleep(1.0)
 
     cleanup_old_posts()
