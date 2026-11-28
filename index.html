@@ -10,12 +10,6 @@
   <link rel="manifest" href='data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%EB%82%B4%20%ED%8A%B9%EA%B0%A4%20%ED%94%BC%EB%93%9C%22%2C%22short_name%22%3A%22%ED%8A%B9%EA%B0%A4%20%ED%94%BC%EB%93%9C%22%2C%22start_url%22%3A%22.%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230f172a%22%2C%22theme_color%22%3A%22%230f172a%22%7D' />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
-    .snippet {
-      font-size: 12px; color: #94a3b8; line-height: 1.4;
-      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-      overflow: hidden; word-break: keep-all;
-    }
-    .card.read .snippet { color: #475569; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif;
@@ -68,14 +62,15 @@
       word-break: keep-all;
     }
     .card.read .title { color: #64748b; font-weight: 400; }
+    .snippet {
+      font-size: 12px; color: #94a3b8; line-height: 1.4;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden; word-break: keep-all;
+    }
+    .card.read .snippet { color: #475569; }
     .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; }
     .stats { font-size: 11px; color: #64748b; }
     .btns { display: flex; gap: 8px; }
-    <div class="btns">
-                <button class="fb-btn ${p.feedback === 1 ? 'on-like' : ''}" onclick="vote('${p.id}', 1)">👍 좋음</button>
-                <button class="fb-btn ${p.feedback === -1 ? 'on-dislike' : ''}" onclick="vote('${p.id}', -1)">👎 싫음</button>
-                <button class="fb-btn" onclick="deletePost('${p.id}')" title="삭제된 글 숨기기">🗑️</button>
-              </div>
     .fb-btn {
       background: #0f172a; border: 1px solid #334155; color: #cbd5e1;
       padding: 5px 12px; border-radius: 8px; font-size: 13px; cursor: pointer;
@@ -162,21 +157,15 @@
         <button class="kw-btn block" onclick="addKeyword(-999)">🚫 완전차단</button>
       </div>
       <p class="kw-hint">
-        • <b>완전차단(-999점)</b> 등록 시 해당 단어가 들어간 글은 피드에서 완전히 숨겨집니다.<br/>
-        • 말머리 제어는 <b>sub:일반</b>, <b>sub:정보</b> 형식으로 입력하세요.
+        - <b>완전차단(-999점)</b> 등록 시 해당 단어가 들어간 글은 피드에서 완전히 숨겨집니다.<br/>
+        - 말머리 제어는 <b>sub:일반</b>, <b>sub:정보</b> 형식으로 입력하세요.
       </p>
       <div class="kw-list" id="kwList"></div>
     </div>
   </div>
 
   <script>
-    async function deletePost(postId) {
-      posts = posts.filter(p => p.id !== postId);
-      render();
-      await db.from("dc_posts").delete().eq("id", postId);
-    }
     const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
-    // ▼ 아래 따옴표 안에 Supabase Legacy 탭의 anon 키(eyJ...)를 붙여넣으세요
     const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -219,7 +208,7 @@
       return word;
     }
 
-function extractTokens(post) {
+    function extractTokens(post) {
       const tokens = new Set();
       if (post.subject) tokens.add(`sub:${post.subject.toLowerCase()}`);
 
@@ -254,9 +243,15 @@ function extractTokens(post) {
       }
       return false;
     }
-function isHotPost(post) {
-      return (post.recommend || 0) >= 5 || (post.views || 0) >= 300;
+
+    // 인기글 조건 강화: 순수 추천 10 이상이거나, 조회 250 이상 + 추천율 3.5% 이상일 때만 진짜 인기글
+    function isHotPost(post) {
+      const rec = post.recommend || 0;
+      const views = Math.max(post.views || 1, 1);
+      const recRatio = rec / views;
+      return rec >= 10 || (views >= 250 && rec >= 7 && recRatio >= 0.035);
     }
+
     function calcScore(post) {
       const tokens = extractTokens(post);
       let pref = 0;
@@ -271,11 +266,24 @@ function isHotPost(post) {
       }
 
       const ageHours = (Date.now() - new Date(post.created_at).getTime()) / 3600000;
-      const freshness = Math.max(0, 6 - ageHours * 0.25);
-      const recBonus = Math.min(6, (post.recommend || 0) * 0.6);
-      const hotBonus = isHotPost(post) ? 2.5 : 0;
+      const freshness = Math.max(0, 5 - ageHours * 0.25);
 
-      return Number((pref * 1.5 + freshness + recBonus + hotBonus).toFixed(1));
+      const rec = post.recommend || 0;
+      const views = Math.max(post.views || 1, 1);
+      const recRatio = rec / views;
+
+      // 추천수 점수 + 조회수 대비 추천율 보너스 (낚시 어그로 방지)
+      const recBonus = Math.min(7, rec * 0.7);
+      const ratioBonus = rec >= 3 ? Math.min(3, recRatio * 50) : 0;
+      const hotBonus = isHotPost(post) ? 3.0 : 0;
+
+      return Number((pref * 1.5 + freshness + recBonus + ratioBonus + hotBonus).toFixed(1));
+    }
+
+    async function deletePost(postId) {
+      posts = posts.filter(p => p.id !== postId);
+      render();
+      await db.from("dc_posts").delete().eq("id", postId);
     }
 
     function openKwModal() {
@@ -519,7 +527,7 @@ function isHotPost(post) {
         return;
       }
 
-   feed.innerHTML = list.map(p => {
+      feed.innerHTML = list.map(p => {
         const isRead = readSet.has(p.id);
         const safeSnippet = (p.content || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         return `
@@ -539,6 +547,7 @@ function isHotPost(post) {
               <div class="btns">
                 <button class="fb-btn ${p.feedback === 1 ? 'on-like' : ''}" onclick="vote('${p.id}', 1)">👍 좋음</button>
                 <button class="fb-btn ${p.feedback === -1 ? 'on-dislike' : ''}" onclick="vote('${p.id}', -1)">👎 싫음</button>
+                <button class="fb-btn" onclick="deletePost('${p.id}')" title="삭제된 글 숨기기">🗑️</button>
               </div>
             </div>
           </article>
