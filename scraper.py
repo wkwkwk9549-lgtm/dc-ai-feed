@@ -349,7 +349,7 @@ def main():
                 else:
                     p["content"] = content
                     valid_posts.append(p)
-                    if p["recommend"] >= 15:
+                    if p["recommend"] >= 10:
                         new_hot_posts.append(p)
                 new_content_count += 1
                 time.sleep(random.uniform(0.4, 0.85))
