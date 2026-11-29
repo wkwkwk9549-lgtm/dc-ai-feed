@@ -30,10 +30,11 @@
     }
     .action-btn.crawl { background: #1d4ed8; color: #fff; border-color: #2563eb; font-weight: 600; }
     .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .tabs { display: flex; gap: 6px; overflow-x: auto; }
+    .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+    .tabs::-webkit-scrollbar { display: none; }
     .tab {
       background: #1e293b; color: #94a3b8; border: none;
-      padding: 6px 12px; border-radius: 999px; font-size: 12px; white-space: nowrap; cursor: pointer;
+      padding: 6px 11px; border-radius: 999px; font-size: 12px; white-space: nowrap; cursor: pointer;
     }
     .tab.active { background: #3b82f6; color: #fff; font-weight: 600; }
     .feed { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -68,12 +69,17 @@
       overflow: hidden; word-break: keep-all;
     }
     .card.read .snippet { color: #475569; }
+    .ext-link {
+      display: inline-flex; align-items: center; gap: 4px; width: fit-content;
+      background: #0f172a; border: 1px solid #334155; color: #7dd3fc;
+      padding: 4px 8px; border-radius: 6px; font-size: 11px; text-decoration: none;
+    }
     .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; }
     .stats { font-size: 11px; color: #64748b; }
-    .btns { display: flex; gap: 8px; }
+    .btns { display: flex; gap: 6px; }
     .fb-btn {
       background: #0f172a; border: 1px solid #334155; color: #cbd5e1;
-      padding: 5px 12px; border-radius: 8px; font-size: 13px; cursor: pointer;
+      padding: 5px 10px; border-radius: 8px; font-size: 12px; cursor: pointer;
     }
     .fb-btn.on-like { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
     .fb-btn.on-dislike { background: #450a0a; border-color: #ef4444; color: #fecaca; }
@@ -137,7 +143,9 @@
     <div class="tabs" id="tabs">
       <button class="tab active" data-sort="smart" onclick="setSort('smart', this)">✨ 내 취향순</button>
       <button class="tab" data-sort="recent" onclick="setSort('recent', this)">🕒 최신순</button>
-      <button class="tab" id="unreadToggle" onclick="toggleUnread(this)">👀 안 읽은 글만</button>
+      <button class="tab" id="recent6hToggle" onclick="toggleRecent6h(this)">⚡ 6시간 이내</button>
+      <button class="tab" id="likedToggle" onclick="toggleLiked(this)">👍 보관함</button>
+      <button class="tab" id="unreadToggle" onclick="toggleUnread(this)">👀 안 읽음</button>
       <button class="tab" onclick="openKwModal()">⚙️ 키워드</button>
     </div>
   </header>
@@ -181,6 +189,8 @@
     let weights = {};
     let currentSort = "smart";
     let onlyUnread = false;
+    let onlyLiked = false;
+    let onlyRecent6h = false;
     let isCrawling = false;
     let pollTimers = [];
     let lastLoadedAt = 0;
@@ -208,11 +218,21 @@
       return word;
     }
 
+    function parseContentAndLink(rawContent) {
+      if (!rawContent) return { text: "", extLink: "" };
+      const match = rawContent.match(/^\[LINK:(https?:\/\/[^\]]+)\]\s*(.*)$/s);
+      if (match) {
+        return { extLink: match[1], text: match[2] };
+      }
+      return { text: rawContent, extLink: "" };
+    }
+
     function extractTokens(post) {
       const tokens = new Set();
       if (post.subject) tokens.add(`sub:${post.subject.toLowerCase()}`);
 
-      const combinedText = `${post.title} ${(post.content || "").slice(0, 300)}`;
+      const { text } = parseContentAndLink(post.content);
+      const combinedText = `${post.title} ${text.slice(0, 300)}`;
       const rawWords = combinedText
         .toLowerCase()
         .replace(/[^가-힣a-z0-9\s]/g, " ")
@@ -230,7 +250,8 @@
     }
 
     function isBlockedPost(post) {
-      const fullTextLower = `${post.title} ${post.content || ""}`.toLowerCase();
+      const { text } = parseContentAndLink(post.content);
+      const fullTextLower = `${post.title} ${text}`.toLowerCase();
       const subjToken = post.subject ? `sub:${post.subject.toLowerCase()}` : "";
       for (const [token, score] of Object.entries(weights)) {
         if (score <= -500) {
@@ -244,7 +265,6 @@
       return false;
     }
 
-    // 인기글 조건 강화: 순수 추천 10 이상이거나, 조회 250 이상 + 추천율 3.5% 이상일 때만 진짜 인기글
     function isHotPost(post) {
       const rec = post.recommend || 0;
       const views = Math.max(post.views || 1, 1);
@@ -257,7 +277,8 @@
       let pref = 0;
       tokens.forEach(t => { pref += (weights[t] || 0); });
 
-      const fullTextLower = `${post.title} ${post.content || ""}`.toLowerCase();
+      const { text } = parseContentAndLink(post.content);
+      const fullTextLower = `${post.title} ${text}`.toLowerCase();
       const tokenSet = new Set(tokens);
       for (const [kw, score] of Object.entries(weights)) {
         if (score >= 10 && !kw.startsWith("sub:") && !tokenSet.has(kw) && fullTextLower.includes(kw)) {
@@ -272,7 +293,6 @@
       const views = Math.max(post.views || 1, 1);
       const recRatio = rec / views;
 
-      // 추천수 점수 + 조회수 대비 추천율 보너스 (낚시 어그로 방지)
       const recBonus = Math.min(7, rec * 0.7);
       const ratioBonus = rec >= 3 ? Math.min(3, recRatio * 50) : 0;
       const hotBonus = isHotPost(post) ? 3.0 : 0;
@@ -443,6 +463,18 @@
       render();
     }
 
+    function toggleLiked(el) {
+      onlyLiked = !onlyLiked;
+      el.classList.toggle("active", onlyLiked);
+      render();
+    }
+
+    function toggleRecent6h(el) {
+      onlyRecent6h = !onlyRecent6h;
+      el.classList.toggle("active", onlyRecent6h);
+      render();
+    }
+
     async function loadData() {
       const btn = document.getElementById("refreshBtn");
       const statusTxt = document.getElementById("statusTxt");
@@ -454,7 +486,7 @@
 
       try {
         const [postRes, weightRes] = await Promise.all([
-          db.from("dc_posts").select("*").eq("gallery_id", "thesingularity").order("post_no", { ascending: false }).limit(200),
+          db.from("dc_posts").select("*").eq("gallery_id", "thesingularity").order("post_no", { ascending: false }).limit(250),
           db.from("user_weights").select("*")
         ]);
 
@@ -488,7 +520,9 @@
 
       const tokens = extractTokens(post);
       const upserts = tokens.map(t => {
-        const nextScore = (weights[t] || 0) + delta;
+        const cur = weights[t] || 0;
+        // 수동 차단(-500 이하)은 유지하되 일반 학습 토큰은 -15 ~ +15 범위로 클램핑
+        const nextScore = cur <= -500 ? cur : Math.max(-15, Math.min(15, cur + delta));
         weights[t] = nextScore;
         return { token: t, score: nextScore, updated_at: new Date().toISOString() };
       });
@@ -509,9 +543,17 @@
 
     function render() {
       const feed = document.getElementById("feed");
+      const nowMs = Date.now();
       let list = posts.filter(p => !isBlockedPost(p));
+
+      if (onlyLiked) {
+        list = list.filter(p => p.feedback === 1);
+      }
       if (onlyUnread) {
         list = list.filter(p => !readSet.has(p.id));
+      }
+      if (onlyRecent6h) {
+        list = list.filter(p => (nowMs - new Date(p.created_at).getTime()) <= 6 * 3600000);
       }
 
       list = list.map(p => ({ ...p, _score: calcScore(p), _hot: isHotPost(p) }));
@@ -523,13 +565,19 @@
       }
 
       if (!list.length) {
-        feed.innerHTML = "<p style='color:#94a3b8;padding:20px;'>표시할 글이 없습니다.</p>";
+        feed.innerHTML = "<p style='color:#94a3b8;padding:20px;'>조건에 맞는 글이 없습니다.</p>";
         return;
       }
 
       feed.innerHTML = list.map(p => {
         const isRead = readSet.has(p.id);
-        const safeSnippet = (p.content || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const { text, extLink } = parseContentAndLink(p.content);
+        const safeSnippet = text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        let linkDomain = "";
+        if (extLink) {
+          try { linkDomain = new URL(extLink).hostname.replace(/^www\./, ""); } catch {}
+        }
+
         return `
           <article class="card ${p._hot ? 'hot' : ''} ${p.feedback === 1 ? 'liked' : ''} ${p.feedback === -1 ? 'disliked' : ''} ${isRead ? 'read' : ''}">
             <div class="meta">
@@ -542,6 +590,7 @@
             </div>
             <a class="title" href="${p.url}" target="_blank" rel="noopener" onclick="markRead('${p.id}')">${p.title}</a>
             ${safeSnippet ? `<p class="snippet">${safeSnippet}</p>` : ""}
+            ${extLink ? `<a class="ext-link" href="${extLink}" target="_blank" rel="noopener" onclick="markRead('${p.id}')">🔗 원문 링크 (${linkDomain || '열기'})</a>` : ""}
             <div class="actions">
               <span class="stats">추천 ${p.recommend} · 조회 ${p.views}</span>
               <div class="btns">
