@@ -1,6 +1,7 @@
 import os
 import re
 import time
+import random
 from datetime import datetime, timezone, timedelta
 import requests
 from bs4 import BeautifulSoup
@@ -9,6 +10,11 @@ from supabase import create_client
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
 supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+
+# 선택 사항: GitHub Secrets에 등록 시 초특급 정보글 자동 알림 발송
+DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 KST = timezone(timedelta(hours=9))
 
@@ -31,7 +37,6 @@ DELETED_MARKERS = (
     "정상적인 접근이 아닙니다",
 )
 
-# 똥글/어그로 필터 설정
 SPAM_KEYWORDS = (
     "싱갤", "실베", "주갤", "야갤", "설거지", "한녀", "한남",
     "펨코", "개드립", "에펨", "폰허브", "야동", "섹스",
@@ -51,33 +56,36 @@ def is_trash_meta(
     recommend: int,
     comments: int,
     is_fluid: bool,
+    is_recommend_tab: bool = False,
 ) -> bool:
     """목록 수치(조회·추천·댓글 비율)로 어그로/똥글 판별 (True면 제외)"""
     t_clean = title.strip()
     t_lower = t_clean.lower()
 
-    # 1. 분탕/외부 갤러리 어그로 키워드 차단
     if any(bad in t_lower for bad in SPAM_KEYWORDS):
         return True
+
+    # 개념글 탭에서 수집된 글은 통과 기준 완화
+    if is_recommend_tab:
+        return False
 
     is_quality_topic = (
         any(s in subject for s in GOOD_SUBJECTS)
         or any(k in t_lower for k in AI_KEYWORDS)
     )
 
-    # 2. 4글자 이하 초단문 제목 차단 (AI 핵심 키워드/유익 말머리 예외)
     if len(t_clean) <= 4 and not is_quality_topic:
         return True
 
-    # 3. 댓글 폭격 분탕글 차단 (예: 추천 5, 댓글 22 -> 댓글이 추천의 2배 초과)
+    # 댓글 폭격 분탕글 차단
     if comments >= 10 and comments > (recommend + 1) * 2.0:
         return True
 
-    # 4. 조회수 대비 추천율 저조 낚시글 차단 (예: 조회 330, 추천 5 -> 1.51% < 2.0%)
+    # 조회수 대비 추천율 저조 낚시글 차단
     if views >= 150 and (recommend / views) < 0.02 and not is_quality_topic:
         return True
 
-    # 5. 유동닉(IP 표시) 작성글은 추천수 최소 3개 이상일 때만 허용 (일상 똥글 방지)
+    # 유동닉 단순 일상글 컷오프
     if is_fluid and recommend < 3 and not is_quality_topic:
         return True
 
@@ -111,7 +119,19 @@ def parse_dc_date(date_el):
     return now_utc.isoformat()
 
 
-def fetch_post_content(gal_id: str, post_no: int, title: str, subject: str):
+def extract_first_external_link(body_el) -> str:
+    """본문 내 의미 있는 외부 소스 링크 추출 (디시 내부/이미지 링크 제외)"""
+    for a in body_el.select("a[href]"):
+        href = (a.get("href") or "").strip()
+        if not href.startswith("http"):
+            continue
+        if any(skip in href for skip in ("dcinside.com", "dccon", "javascript:")):
+            continue
+        return href
+    return ""
+
+
+def fetch_post_content(gal_id: str, post_no: int, title: str, subject: str, is_recommend_tab: bool = False):
     """정상 본문이면 문자열 반환, 삭제되었거나 알맹이 없는 똥글이면 None 반환"""
     view_url = f"https://gall.dcinside.com/mgallery/board/view/?id={gal_id}&no={post_no}"
     try:
@@ -128,29 +148,34 @@ def fetch_post_content(gal_id: str, post_no: int, title: str, subject: str):
         if not body_el:
             return ""
 
-        # 이미지나 외부 링크 포함 여부 확인 (짤방/자료 링크 공유글 보호)
-        has_media_or_link = bool(body_el.select("img, a[href]"))
+        ext_link = extract_first_external_link(body_el)
+        has_media_or_link = bool(body_el.select("img")) or bool(ext_link)
 
         for tag in body_el.select("script, style, .og-div"):
             tag.decompose()
         text = re.sub(r"\s+", " ", body_el.get_text(" ", strip=True))
 
-        # 이미지/링크도 없고 본문이 50자 미만인 1~2줄짜리 똥글 차단
         is_quality_topic = (
-            any(s in subject for s in GOOD_SUBJECTS)
+            is_recommend_tab
+            or any(s in subject for s in GOOD_SUBJECTS)
             or any(k in title.lower() for k in AI_KEYWORDS)
         )
         if len(text) < 50 and not has_media_or_link and not is_quality_topic:
             return None
 
+        if ext_link:
+            return f"[LINK:{ext_link}] {text}"[:1500]
         return text[:1500]
     except Exception as e:
         print(f"[{gal_id}_{post_no}] 본문 수집 실패: {e}")
         return ""
 
 
-def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
+def fetch_gallery_page(gal_id: str, gal_name: str, page: int, recommend_only: bool = False):
     url = f"https://gall.dcinside.com/mgallery/board/lists/?id={gal_id}&page={page}"
+    if recommend_only:
+        url += "&exception_mode=recommend"
+
     resp = requests.get(url, headers=HEADERS, timeout=15)
     resp.raise_for_status()
 
@@ -174,7 +199,6 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
         if not title_el:
             continue
 
-        # 댓글 수 추출 후 span 제거
         comments = 0
         reply_box = title_el.select_one("span.reply_num")
         if reply_box:
@@ -186,7 +210,6 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
 
         writer_el = row.select_one("td.gall_writer")
         author = writer_el.get("data-nick", "") if writer_el else ""
-        # data-ip 값이 존재하면 유동닉
         is_fluid = bool(writer_el.get("data-ip")) if writer_el else True
 
         rec_el = row.select_one("td.gall_recommend")
@@ -194,13 +217,11 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
         recommend = int(rec_el.get_text(strip=True)) if rec_el and rec_el.get_text(strip=True).isdigit() else 0
         views = int(view_el.get_text(strip=True)) if view_el and view_el.get_text(strip=True).isdigit() else 0
 
-        # 목록 단계 똥글/어그로 필터링
-        if is_trash_meta(title, subject, views, recommend, comments, is_fluid):
+        if is_trash_meta(title, subject, views, recommend, comments, is_fluid, recommend_only):
             continue
 
         date_el = row.select_one("td.gall_date")
         created_at = parse_dc_date(date_el)
-
         mobile_url = f"https://m.dcinside.com/board/{gal_id}/{post_no}"
 
         items.append({
@@ -215,41 +236,57 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int):
             "created_at": created_at,
             "recommend": recommend,
             "views": views,
+            "_is_rec_tab": recommend_only,
         })
 
     return items
 
 
-def fetch_gallery(gal_id: str, gal_name: str, pages=(1, 2)):
+def fetch_gallery(gal_id: str, gal_name: str, pages=(1, 2, 3)):
     merged = {}
+    # 1. 일반글 1~3페이지 수집
     for p in pages:
-        for item in fetch_gallery_page(gal_id, gal_name, p):
+        for item in fetch_gallery_page(gal_id, gal_name, p, recommend_only=False):
             merged[item["id"]] = item
-        time.sleep(1.0)
+        time.sleep(random.uniform(0.7, 1.3))
+
+    # 2. 개념글 1페이지 병행 수집 (묻힌 알짜 정보글 누락 방지)
+    try:
+        for item in fetch_gallery_page(gal_id, gal_name, 1, recommend_only=True):
+            merged[item["id"]] = item
+        time.sleep(random.uniform(0.7, 1.3))
+    except Exception as e:
+        print(f"[{gal_name}] 개념글 수집 스킵: {e}")
+
     return list(merged.values())
 
 
-def remove_vanished_posts(gal_id: str, alive_posts: list):
-    """1~2페이지 최신 글 번호 범위 내에 있는데 목록에서 사라진 삭제글 정리"""
-    if not alive_posts:
+def send_hot_alerts(hot_posts: list):
+    """신규 초특급 정보글(추천 15 이상) 발생 시 디스코드/텔레그램 웹훅 알림"""
+    if not hot_posts or (not DISCORD_WEBHOOK_URL and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)):
         return
-    alive_nos = {p["post_no"] for p in alive_posts}
-    min_no = min(alive_nos)
 
-    db_recent = (
-        supabase.table("dc_posts")
-        .select("id,post_no")
-        .eq("gallery_id", gal_id)
-        .gte("post_no", min_no)
-        .execute()
-    )
-    vanished_ids = [
-        row["id"] for row in (db_recent.data or [])
-        if row["post_no"] not in alive_nos
-    ]
-    if vanished_ids:
-        supabase.table("dc_posts").delete().in_("id", vanished_ids).execute()
-        print(f"[{gal_id}] 삭제된 게시물 {len(vanished_ids)}건 DB 제거 완료")
+    lines = ["🔥 **[특갤 핵심 정보글 알림]**"]
+    for p in hot_posts[:5]:
+        lines.append(f"- [{p['title']}]({p['url']}) (추천 {p['recommend']} / 조회 {p['views']})")
+    msg = "\n".join(lines)
+
+    if DISCORD_WEBHOOK_URL:
+        try:
+            requests.post(DISCORD_WEBHOOK_URL, json={"content": msg}, timeout=8)
+        except Exception as e:
+            print(f"디스코드 알림 실패: {e}")
+
+    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        try:
+            tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+            requests.post(
+                tg_url,
+                json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown"},
+                timeout=8,
+            )
+        except Exception as e:
+            print(f"텔레그램 알림 실패: {e}")
 
 
 def cleanup_old_posts():
@@ -268,7 +305,7 @@ def cleanup_old_posts():
 def main():
     for g in GALLERIES:
         try:
-            posts = fetch_gallery(g["id"], g["name"], pages=(1, 2))
+            posts = fetch_gallery(g["id"], g["name"], pages=(1, 2, 3))
             print(f"[{g['name']}] 1차 필터 통과 {len(posts)}건 수집 완료")
         except Exception as e:
             print(f"[{g['name']}] 목록 수집 오류: {e}")
@@ -288,9 +325,11 @@ def main():
 
         valid_posts = []
         deleted_during_fetch = []
+        new_hot_posts = []
         new_content_count = 0
 
         for p in posts:
+            is_rec_tab = p.pop("_is_rec_tab", False)
             prev = existing_map.get(p["id"])
             p["feedback"] = prev.get("feedback", 0) if prev else 0
 
@@ -303,22 +342,25 @@ def main():
                     p["post_no"],
                     p["title"],
                     p["subject"],
+                    is_rec_tab,
                 )
                 if content is None:
                     deleted_during_fetch.append(p["id"])
                 else:
                     p["content"] = content
                     valid_posts.append(p)
+                    if p["recommend"] >= 15:
+                        new_hot_posts.append(p)
                 new_content_count += 1
-                time.sleep(0.4)
+                time.sleep(random.uniform(0.4, 0.85))
 
         if valid_posts:
             supabase.table("dc_posts").upsert(valid_posts, on_conflict="id").execute()
         if deleted_during_fetch:
             supabase.table("dc_posts").delete().in_("id", deleted_during_fetch).execute()
 
-       #remove_vanished_posts(g["id"], valid_posts)
-        print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {new_content_count}건, 삭제/필터 제외: {len(deleted_during_fetch)}건)")
+        send_hot_alerts(new_hot_posts)
+        print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {new_content_count}건, 필터 제외: {len(deleted_during_fetch)}건)")
         time.sleep(1.0)
 
     cleanup_old_posts()
