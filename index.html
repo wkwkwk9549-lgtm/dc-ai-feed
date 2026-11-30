@@ -213,7 +213,7 @@
   </div>
 
   <script>
-    const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
+   const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
     const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -222,6 +222,7 @@
     const GH_WORKFLOW = "crawl.yml";
     const GH_PAT_KEY = "dc_feed_gh_pat";
     const AVG_CRAWL_SEC_KEY = "dc_feed_avg_crawl_sec";
+    const CRAWL_STATE_KEY = "dc_feed_active_crawl";
 
     const READ_STORAGE_KEY = "dc_feed_read_ids";
     let readSet = new Set(JSON.parse(localStorage.getItem(READ_STORAGE_KEY) || "[]"));
@@ -235,7 +236,6 @@
     let isCrawling = false;
     let lastLoadedAt = 0;
 
-    // 진행률 타이머 핸들
     let uiTickTimer = null;
     let ghPollTimer = null;
     let hideBarTimer = null;
@@ -421,6 +421,22 @@
       ghPollTimer = null;
     }
 
+    function saveCrawlState(state) {
+      if (!state) {
+        localStorage.removeItem(CRAWL_STATE_KEY);
+      } else {
+        localStorage.setItem(CRAWL_STATE_KEY, JSON.stringify(state));
+      }
+    }
+
+    function getCrawlState() {
+      try {
+        return JSON.parse(localStorage.getItem(CRAWL_STATE_KEY) || "null");
+      } catch {
+        return null;
+      }
+    }
+
     function updateProgressBar(percent, stageText, etaText, isDone = false) {
       const wrap = document.getElementById("progressWrap");
       const stageEl = document.getElementById("progressStage");
@@ -449,6 +465,133 @@
       return (data.workflow_runs && data.workflow_runs[0]) || null;
     }
 
+    function finishCrawlUI(actualSec, estTotalSec, msg = "✅ 수집 완료!") {
+      stopProgressTimers();
+      saveCrawlState(null);
+
+      if (actualSec && estTotalSec) {
+        const nextEst = Math.round(estTotalSec * 0.4 + actualSec * 0.6);
+        localStorage.setItem(AVG_CRAWL_SEC_KEY, String(Math.max(12, Math.min(60, nextEst))));
+      }
+
+      const btn = document.getElementById("crawlBtn");
+      updateProgressBar(100, msg, actualSec ? `100% · 총 ${actualSec}초 소요` : "100% · 완료", true);
+      isCrawling = false;
+      btn.disabled = false;
+      btn.textContent = "⚡ 수집";
+
+      if (hideBarTimer) clearTimeout(hideBarTimer);
+      hideBarTimer = setTimeout(() => {
+        document.getElementById("progressWrap").classList.remove("active");
+      }, 4500);
+    }
+
+    function startTrackingCrawl(pat, state) {
+      stopProgressTimers();
+      if (hideBarTimer) clearTimeout(hideBarTimer);
+
+      isCrawling = true;
+      const btn = document.getElementById("crawlBtn");
+      const statusTxt = document.getElementById("statusTxt");
+      btn.disabled = true;
+      btn.textContent = "수집중";
+      statusTxt.textContent = "수집 진행 중";
+
+      const { startTime, estTotalSec, prevRunId } = state;
+      let ghStatus = state.ghStatus || "queued";
+      let targetRunId = state.targetRunId || null;
+
+      const renderTick = () => {
+        const elapsedSec = (Date.now() - startTime) / 1000;
+        const remainSec = Math.max(1, Math.ceil(estTotalSec - elapsedSec));
+        const pct = Math.min(94, Math.round((elapsedSec / estTotalSec) * 92) + 5);
+
+        let stageLabel = "2/4 GitHub 서버 대기 중...";
+        if (ghStatus === "in_progress") {
+          stageLabel = pct < 55
+            ? "3/4 특갤 목록·개념글 수집 중..."
+            : "3/4 신규 본문 분석·필터링 중...";
+        }
+
+        const etaLabel = elapsedSec <= estTotalSec
+          ? `${pct}% · 약 ${remainSec}초 남음 (${Math.floor(elapsedSec)}초 경과)`
+          : `${pct}% · 마무리 중 (${Math.floor(elapsedSec)}초 경과)`;
+
+        updateProgressBar(pct, stageLabel, etaLabel, false);
+      };
+
+      renderTick();
+      uiTickTimer = setInterval(renderTick, 500);
+
+      const pollOnce = async () => {
+        const elapsedSec = (Date.now() - startTime) / 1000;
+        const run = await fetchLatestWorkflowRun(pat);
+
+        if (run) {
+          const runCreatedMs = new Date(run.created_at).getTime();
+          const isMatchedRun =
+            (targetRunId && run.id === targetRunId) ||
+            (prevRunId && run.id !== prevRunId) ||
+            (!prevRunId && runCreatedMs >= startTime - 15000);
+
+          if (isMatchedRun) {
+            targetRunId = run.id;
+            ghStatus = run.status;
+            saveCrawlState({ startTime, estTotalSec, prevRunId, targetRunId, ghStatus });
+
+            if (run.status === "completed") {
+              const actualSec = Math.max(8, Math.round(elapsedSec));
+              updateProgressBar(98, "4/4 DB 반영 및 화면 갱신 중...", "98% · 거의 완료", false);
+              await loadData();
+              finishCrawlUI(actualSec, estTotalSec, "✅ 수집 완료!");
+              return true;
+            }
+          }
+        }
+
+        if (elapsedSec > 75) {
+          await loadData();
+          finishCrawlUI(null, null, "✅ 피드 갱신 완료");
+          return true;
+        }
+        return false;
+      };
+
+      pollOnce();
+      ghPollTimer = setInterval(pollOnce, 2000);
+    }
+
+    async function resumeCrawlIfActive() {
+      const pat = localStorage.getItem(GH_PAT_KEY);
+      if (!pat) return false;
+
+      const saved = getCrawlState();
+      if (saved && Date.now() - saved.startTime < 90000) {
+        startTrackingCrawl(pat, saved);
+        return true;
+      }
+
+      // 수동 실행 또는 cron 실행이 마침 돌아가고 있는지 확인
+      const latest = await fetchLatestWorkflowRun(pat);
+      if (latest && (latest.status === "queued" || latest.status === "in_progress")) {
+        const startTime = new Date(latest.created_at).getTime();
+        const estTotalSec = Math.max(15, Math.min(60, Number(localStorage.getItem(AVG_CRAWL_SEC_KEY) || "25")));
+        const state = {
+          startTime,
+          estTotalSec,
+          prevRunId: null,
+          targetRunId: latest.id,
+          ghStatus: latest.status
+        };
+        saveCrawlState(state);
+        startTrackingCrawl(pat, state);
+        return true;
+      }
+
+      if (saved) saveCrawlState(null);
+      return false;
+    }
+
     async function triggerCrawl() {
       if (isCrawling) return;
 
@@ -470,19 +613,13 @@
       btn.textContent = "수집중";
       statusTxt.textContent = "수집 요청 중";
 
-      // 이전 평균 실행시간 불러오기 (기본 30초)
-      const estTotalSec = Math.max(15, Math.min(90, Number(localStorage.getItem(AVG_CRAWL_SEC_KEY) || "30")));
+      const estTotalSec = Math.max(15, Math.min(60, Number(localStorage.getItem(AVG_CRAWL_SEC_KEY) || "25")));
       const startTime = Date.now();
-      let ghStatus = "dispatching"; // dispatching -> queued -> in_progress -> completed
-      let prevRunId = null;
-      let targetRunId = null;
-
       updateProgressBar(5, "1/4 수집 작업 요청 중...", `5% · 예상 약 ${estTotalSec}초`);
 
       try {
-        // 기존 최신 run ID 기록 (새로 생성된 실행을 정확히 구분하기 위함)
         const latestBefore = await fetchLatestWorkflowRun(pat);
-        if (latestBefore) prevRunId = latestBefore.id;
+        const prevRunId = latestBefore ? latestBefore.id : null;
 
         const res = await fetch(`https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/dispatches`, {
           method: "POST",
@@ -500,77 +637,18 @@
         }
         if (!res.ok) throw new Error(`GitHub 응답 오류 (${res.status})`);
 
-        ghStatus = "queued";
-
-        // 0.5초마다 게이지바 및 예상 남은 시간 부드럽게 갱신
-        uiTickTimer = setInterval(() => {
-          const elapsedSec = (Date.now() - startTime) / 1000;
-          const remainSec = Math.max(1, Math.ceil(estTotalSec - elapsedSec));
-
-          // 완료 전까지는 최대 94%까지만 부드럽게 상승
-          let pct = Math.min(94, Math.round((elapsedSec / estTotalSec) * 92) + 5);
-          let stageLabel = "2/4 GitHub 서버 대기 중...";
-
-          if (ghStatus === "in_progress") {
-            stageLabel = pct < 55
-              ? "3/4 특갤 목록·개념글 수집 중..."
-              : "3/4 신규 본문 분석·필터링 중...";
-          }
-
-          const etaLabel = elapsedSec <= estTotalSec
-            ? `${pct}% · 약 ${remainSec}초 남음 (${Math.floor(elapsedSec)}초 경과)`
-            : `${pct}% · 마무리 중 (${Math.floor(elapsedSec)}초 경과)`;
-
-          updateProgressBar(pct, stageLabel, etaLabel, false);
-        }, 500);
-
-        // 2초마다 실제 GitHub Actions 실행 상태 확인
-        ghPollTimer = setInterval(async () => {
-          const elapsedSec = (Date.now() - startTime) / 1000;
-          const run = await fetchLatestWorkflowRun(pat);
-
-          if (run && (run.id !== prevRunId || run.id === targetRunId)) {
-            targetRunId = run.id;
-            ghStatus = run.status; // queued, in_progress, completed
-
-            if (run.status === "completed") {
-              stopProgressTimers();
-              const actualSec = Math.max(10, Math.round(elapsedSec));
-              // 다음번 예상 시간을 실제 걸린 시간과 가중 평균 내어 자동 보정
-              const nextEst = Math.round(estTotalSec * 0.4 + actualSec * 0.6);
-              localStorage.setItem(AVG_CRAWL_SEC_KEY, String(nextEst));
-
-              updateProgressBar(98, "4/4 DB 반영 및 화면 갱신 중...", "98% · 거의 완료", false);
-              await loadData();
-
-              updateProgressBar(100, "✅ 수집 완료!", `100% · 총 ${actualSec}초 소요`, true);
-              isCrawling = false;
-              btn.disabled = false;
-              btn.textContent = "⚡ 수집";
-
-              hideBarTimer = setTimeout(() => {
-                document.getElementById("progressWrap").classList.remove("active");
-              }, 4500);
-              return;
-            }
-          }
-
-          // 안전장치: 75초 초과 시 강제 종료 및 새로고침
-          if (elapsedSec > 75) {
-            stopProgressTimers();
-            await loadData();
-            updateProgressBar(100, "✅ 피드 갱신 완료", "100% · 완료", true);
-            isCrawling = false;
-            btn.disabled = false;
-            btn.textContent = "⚡ 수집";
-            hideBarTimer = setTimeout(() => {
-              document.getElementById("progressWrap").classList.remove("active");
-            }, 4000);
-          }
-        }, 2000);
-
+        const state = {
+          startTime,
+          estTotalSec,
+          prevRunId,
+          targetRunId: null,
+          ghStatus: "queued"
+        };
+        saveCrawlState(state);
+        startTrackingCrawl(pat, state);
       } catch (err) {
         stopProgressTimers();
+        saveCrawlState(null);
         document.getElementById("progressWrap").classList.remove("active");
         alert(err.message);
         statusTxt.textContent = "수집 실패";
@@ -748,19 +826,25 @@
       }
     }
 
-    function refreshOnReturn() {
-      if (document.visibilityState === "visible" && !isCrawling) {
-        if (Date.now() - lastLoadedAt > 15000) {
-          loadData();
+    async function refreshOnReturn() {
+      if (document.visibilityState === "visible") {
+        const resumed = await resumeCrawlIfActive();
+        if (!resumed && !isCrawling) {
+          if (Date.now() - lastLoadedAt > 15000) {
+            await loadData();
+          }
+          maybeAutoCrawlOnOpen();
         }
-        maybeAutoCrawlOnOpen();
       }
     }
 
     document.addEventListener("visibilitychange", refreshOnReturn);
-    window.addEventListener("pageshow", () => {
-      if (!isCrawling) loadData();
-      maybeAutoCrawlOnOpen();
+    window.addEventListener("pageshow", async () => {
+      const resumed = await resumeCrawlIfActive();
+      if (!resumed && !isCrawling) {
+        await loadData();
+        maybeAutoCrawlOnOpen();
+      }
     });
 
     setInterval(() => {
@@ -769,8 +853,13 @@
       }
     }, 3 * 60 * 1000);
 
-    loadData();
-    maybeAutoCrawlOnOpen();
+    (async () => {
+      await loadData();
+      const resumed = await resumeCrawlIfActive();
+      if (!resumed) {
+        maybeAutoCrawlOnOpen();
+      }
+    })();
   </script>
 </body>
 </html>
