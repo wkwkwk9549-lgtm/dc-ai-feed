@@ -317,7 +317,7 @@
       return rec >= 10 || (views >= 250 && rec >= 7 && recRatio >= 0.035);
     }
 
-    function calcScore(post) {
+function calcScore(post) {
       const tokens = extractTokens(post);
       let pref = 0;
       tokens.forEach(t => { pref += (weights[t] || 0); });
@@ -331,9 +331,6 @@
         }
       }
 
-      const ageHours = (Date.now() - new Date(post.created_at).getTime()) / 3600000;
-      const freshness = Math.max(0, 5 - ageHours * 0.25);
-
       const rec = post.recommend || 0;
       const views = Math.max(post.views || 1, 1);
       const recRatio = rec / views;
@@ -342,7 +339,20 @@
       const ratioBonus = rec >= 3 ? Math.min(3, recRatio * 50) : 0;
       const hotBonus = isHotPost(post) ? 3.0 : 0;
 
-      return Number((pref * 1.5 + freshness + recBonus + ratioBonus + hotBonus).toFixed(1));
+      // 1. 기본 원점수 계산 (최소 1점 이상 보장해 마이너스 방지)
+      const baseScore = Math.max(1, pref * 1.5 + recBonus + ratioBonus + hotBonus + 4);
+
+      // 2. 시간 감쇠 (반감기 약 6시간 기준 나눗셈 -> 절대 마이너스가 안 됨)
+      const ageHours = Math.max(0, (Date.now() - new Date(post.created_at).getTime()) / 3600000);
+      const timeDecay = Math.pow(1 + ageHours / 6, 0.85);
+      let finalScore = baseScore / timeDecay;
+
+      // 3. 이미 읽은 글은 안 읽은 새 글에 자리를 양보하도록 40% 감점
+      if (readSet.has(post.id)) {
+        finalScore *= 0.6;
+      }
+
+      return Number(finalScore.toFixed(1));
     }
 
     async function deletePost(postId) {
