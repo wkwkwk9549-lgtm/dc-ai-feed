@@ -52,17 +52,51 @@ session = requests.Session()
 session.headers.update(HEADERS)
 
 
+def load_blocked_rules():
+    """Supabase user_weights에서 -500 이하 차단 규칙(작성자/말머리/키워드) 로드"""
+    blocked_authors = set()
+    blocked_subjects = set()
+    blocked_keywords = set()
+    try:
+        res = supabase.table("user_weights").select("token,score").lte("score", -500).execute()
+        for row in (res.data or []):
+            tok = (row.get("token") or "").strip().lower()
+            if tok.startswith("author:"):
+                blocked_authors.add(tok[7:])
+            elif tok.startswith("sub:"):
+                blocked_subjects.add(tok[4:])
+            elif tok:
+                blocked_keywords.add(tok)
+    except Exception as e:
+        print(f"차단 목록 로드 실패: {e}")
+    return blocked_authors, blocked_subjects, blocked_keywords
+
+
 def is_trash_meta(
     title: str,
     subject: str,
+    author_display: str,
+    author_key: str,
     views: int,
     recommend: int,
     comments: int,
     is_fluid: bool,
+    blocked_rules: tuple,
     is_recommend_tab: bool = False,
 ) -> bool:
+    blocked_authors, blocked_subjects, blocked_keywords = blocked_rules
     t_clean = title.strip()
     t_lower = t_clean.lower()
+
+    # 0. 사용자 차단 작성자(식별코드 또는 닉네임) / 말머리 / 키워드 원천 차단
+    if author_key and author_key.lower() in blocked_authors:
+        return True
+    if author_display and author_display.lower() in blocked_authors:
+        return True
+    if subject and subject.lower() in blocked_subjects:
+        return True
+    if any(kw in t_lower for kw in blocked_keywords):
+        return True
 
     if any(bad in t_lower for bad in SPAM_KEYWORDS):
         return True
@@ -124,7 +158,14 @@ def extract_first_external_link(body_el) -> str:
     return ""
 
 
-def fetch_post_content(gal_id: str, post_no: int, title: str, subject: str, is_recommend_tab: bool = False):
+def fetch_post_content(
+    gal_id: str,
+    post_no: int,
+    title: str,
+    subject: str,
+    blocked_keywords: set,
+    is_recommend_tab: bool = False,
+):
     view_url = f"https://gall.dcinside.com/mgallery/board/view/?id={gal_id}&no={post_no}"
     time.sleep(random.uniform(0.15, 0.35))
     try:
@@ -148,6 +189,10 @@ def fetch_post_content(gal_id: str, post_no: int, title: str, subject: str, is_r
             tag.decompose()
         text = re.sub(r"\s+", " ", body_el.get_text(" ", strip=True))
 
+        # 본문 내 차단 키워드 포함 시 제외
+        if any(kw in text.lower() for kw in blocked_keywords):
+            return None
+
         is_quality_topic = (
             is_recommend_tab
             or any(s in subject for s in GOOD_SUBJECTS)
@@ -164,7 +209,13 @@ def fetch_post_content(gal_id: str, post_no: int, title: str, subject: str, is_r
         return ""
 
 
-def fetch_gallery_page(gal_id: str, gal_name: str, page: int, recommend_only: bool = False):
+def fetch_gallery_page(
+    gal_id: str,
+    gal_name: str,
+    page: int,
+    blocked_rules: tuple,
+    recommend_only: bool = False,
+):
     url = f"https://gall.dcinside.com/mgallery/board/lists/?id={gal_id}&page={page}"
     if recommend_only:
         url += "&exception_mode=recommend"
@@ -202,15 +253,31 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int, recommend_only: bo
         title = re.sub(r"\s+", " ", title_el.get_text(strip=True))
 
         writer_el = row.select_one("td.gall_writer")
-        author = writer_el.get("data-nick", "") if writer_el else ""
-        is_fluid = bool(writer_el.get("data-ip")) if writer_el else True
+        nick = (writer_el.get("data-nick") or "").strip() if writer_el else ""
+        uid = (writer_el.get("data-uid") or "").strip() if writer_el else ""
+        ip = (writer_el.get("data-ip") or "").strip() if writer_el else ""
+        is_fluid = bool(ip)
+
+        # 식별코드(uid)가 있으면 닉네임(uid), 없으면 닉네임(ip) 형태로 저장
+        if uid:
+            author_display = f"{nick}({uid})"
+            author_key = uid
+        elif ip:
+            author_display = f"{nick}({ip})"
+            author_key = f"{nick}({ip})"
+        else:
+            author_display = nick
+            author_key = nick
 
         rec_el = row.select_one("td.gall_recommend")
         view_el = row.select_one("td.gall_count")
         recommend = int(rec_el.get_text(strip=True)) if rec_el and rec_el.get_text(strip=True).isdigit() else 0
         views = int(view_el.get_text(strip=True)) if view_el and view_el.get_text(strip=True).isdigit() else 0
 
-        if is_trash_meta(title, subject, views, recommend, comments, is_fluid, recommend_only):
+        if is_trash_meta(
+            title, subject, author_display, author_key,
+            views, recommend, comments, is_fluid, blocked_rules, recommend_only
+        ):
             continue
 
         date_el = row.select_one("td.gall_date")
@@ -225,7 +292,7 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int, recommend_only: bo
             "subject": subject,
             "title": title,
             "url": mobile_url,
-            "author": author,
+            "author": author_display,
             "created_at": created_at,
             "recommend": recommend,
             "views": views,
@@ -235,14 +302,14 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int, recommend_only: bo
     return items
 
 
-def fetch_gallery(gal_id: str, gal_name: str, pages=(1, 2)):
+def fetch_gallery(gal_id: str, gal_name: str, blocked_rules: tuple, pages=(1, 2)):
     merged = {}
     with ThreadPoolExecutor(max_workers=3) as executor:
         futures = [
-            executor.submit(fetch_gallery_page, gal_id, gal_name, p, False)
+            executor.submit(fetch_gallery_page, gal_id, gal_name, p, blocked_rules, False)
             for p in pages
         ]
-        futures.append(executor.submit(fetch_gallery_page, gal_id, gal_name, 1, True))
+        futures.append(executor.submit(fetch_gallery_page, gal_id, gal_name, 1, blocked_rules, True))
 
         for fut in as_completed(futures):
             try:
@@ -295,9 +362,12 @@ def cleanup_old_posts():
 
 
 def main():
+    blocked_rules = load_blocked_rules()
+    blocked_keywords = blocked_rules[2]
+
     for g in GALLERIES:
         try:
-            posts = fetch_gallery(g["id"], g["name"], pages=(1, 2))
+            posts = fetch_gallery(g["id"], g["name"], blocked_rules, pages=(1, 2))
             print(f"[{g['name']}] 1차 필터 통과 {len(posts)}건 수집 완료")
         except Exception as e:
             print(f"[{g['name']}] 목록 수집 오류: {e}")
@@ -331,7 +401,6 @@ def main():
             else:
                 to_fetch.append((p, is_rec_tab))
 
-        # 신규 글 본문만 최대 4개 스레드로 병렬 수집
         with ThreadPoolExecutor(max_workers=4) as executor:
             future_map = {
                 executor.submit(
@@ -340,6 +409,7 @@ def main():
                     p["post_no"],
                     p["title"],
                     p["subject"],
+                    blocked_keywords,
                     is_rec_tab,
                 ): p
                 for p, is_rec_tab in to_fetch
