@@ -2,6 +2,7 @@ import os
 import re
 import time
 import random
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
 import requests
 from bs4 import BeautifulSoup
@@ -11,7 +12,6 @@ SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
 supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 
-# 선택 사항: GitHub Secrets에 등록 시 초특급 정보글 자동 알림 발송
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -48,6 +48,9 @@ AI_KEYWORDS = (
     "오픈소스", "프롬프트", "파인튜닝", "rag", "mcp", "클로드", "제미나이",
 )
 
+session = requests.Session()
+session.headers.update(HEADERS)
+
 
 def is_trash_meta(
     title: str,
@@ -58,14 +61,11 @@ def is_trash_meta(
     is_fluid: bool,
     is_recommend_tab: bool = False,
 ) -> bool:
-    """목록 수치(조회·추천·댓글 비율)로 어그로/똥글 판별 (True면 제외)"""
     t_clean = title.strip()
     t_lower = t_clean.lower()
 
     if any(bad in t_lower for bad in SPAM_KEYWORDS):
         return True
-
-    # 개념글 탭에서 수집된 글은 통과 기준 완화
     if is_recommend_tab:
         return False
 
@@ -76,16 +76,10 @@ def is_trash_meta(
 
     if len(t_clean) <= 4 and not is_quality_topic:
         return True
-
-    # 댓글 폭격 분탕글 차단
     if comments >= 10 and comments > (recommend + 1) * 2.0:
         return True
-
-    # 조회수 대비 추천율 저조 낚시글 차단
     if views >= 150 and (recommend / views) < 0.02 and not is_quality_topic:
         return True
-
-    # 유동닉 단순 일상글 컷오프
     if is_fluid and recommend < 3 and not is_quality_topic:
         return True
 
@@ -120,7 +114,6 @@ def parse_dc_date(date_el):
 
 
 def extract_first_external_link(body_el) -> str:
-    """본문 내 의미 있는 외부 소스 링크 추출 (디시 내부/이미지 링크 제외)"""
     for a in body_el.select("a[href]"):
         href = (a.get("href") or "").strip()
         if not href.startswith("http"):
@@ -132,10 +125,10 @@ def extract_first_external_link(body_el) -> str:
 
 
 def fetch_post_content(gal_id: str, post_no: int, title: str, subject: str, is_recommend_tab: bool = False):
-    """정상 본문이면 문자열 반환, 삭제되었거나 알맹이 없는 똥글이면 None 반환"""
     view_url = f"https://gall.dcinside.com/mgallery/board/view/?id={gal_id}&no={post_no}"
+    time.sleep(random.uniform(0.15, 0.35))
     try:
-        resp = requests.get(view_url, headers=HEADERS, timeout=12)
+        resp = session.get(view_url, timeout=10)
         if resp.status_code == 404:
             return None
         if resp.status_code != 200:
@@ -176,7 +169,7 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int, recommend_only: bo
     if recommend_only:
         url += "&exception_mode=recommend"
 
-    resp = requests.get(url, headers=HEADERS, timeout=15)
+    resp = session.get(url, timeout=12)
     resp.raise_for_status()
 
     soup = BeautifulSoup(resp.text, "html.parser")
@@ -242,27 +235,26 @@ def fetch_gallery_page(gal_id: str, gal_name: str, page: int, recommend_only: bo
     return items
 
 
-def fetch_gallery(gal_id: str, gal_name: str, pages=(1, 2, 3)):
+def fetch_gallery(gal_id: str, gal_name: str, pages=(1, 2)):
     merged = {}
-    # 1. 일반글 1~3페이지 수집
-    for p in pages:
-        for item in fetch_gallery_page(gal_id, gal_name, p, recommend_only=False):
-            merged[item["id"]] = item
-        time.sleep(random.uniform(0.7, 1.3))
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futures = [
+            executor.submit(fetch_gallery_page, gal_id, gal_name, p, False)
+            for p in pages
+        ]
+        futures.append(executor.submit(fetch_gallery_page, gal_id, gal_name, 1, True))
 
-    # 2. 개념글 1페이지 병행 수집 (묻힌 알짜 정보글 누락 방지)
-    try:
-        for item in fetch_gallery_page(gal_id, gal_name, 1, recommend_only=True):
-            merged[item["id"]] = item
-        time.sleep(random.uniform(0.7, 1.3))
-    except Exception as e:
-        print(f"[{gal_name}] 개념글 수집 스킵: {e}")
+        for fut in as_completed(futures):
+            try:
+                for item in fut.result():
+                    merged[item["id"]] = item
+            except Exception as e:
+                print(f"[{gal_name}] 페이지 수집 일부 실패: {e}")
 
     return list(merged.values())
 
 
 def send_hot_alerts(hot_posts: list):
-    """신규 초특급 정보글(추천 15 이상) 발생 시 디스코드/텔레그램 웹훅 알림"""
     if not hot_posts or (not DISCORD_WEBHOOK_URL and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)):
         return
 
@@ -273,17 +265,17 @@ def send_hot_alerts(hot_posts: list):
 
     if DISCORD_WEBHOOK_URL:
         try:
-            requests.post(DISCORD_WEBHOOK_URL, json={"content": msg}, timeout=8)
+            session.post(DISCORD_WEBHOOK_URL, json={"content": msg}, timeout=6)
         except Exception as e:
             print(f"디스코드 알림 실패: {e}")
 
     if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
         try:
             tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-            requests.post(
+            session.post(
                 tg_url,
                 json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown"},
-                timeout=8,
+                timeout=6,
             )
         except Exception as e:
             print(f"텔레그램 알림 실패: {e}")
@@ -305,7 +297,7 @@ def cleanup_old_posts():
 def main():
     for g in GALLERIES:
         try:
-            posts = fetch_gallery(g["id"], g["name"], pages=(1, 2, 3))
+            posts = fetch_gallery(g["id"], g["name"], pages=(1, 2))
             print(f"[{g['name']}] 1차 필터 통과 {len(posts)}건 수집 완료")
         except Exception as e:
             print(f"[{g['name']}] 목록 수집 오류: {e}")
@@ -326,7 +318,7 @@ def main():
         valid_posts = []
         deleted_during_fetch = []
         new_hot_posts = []
-        new_content_count = 0
+        to_fetch = []
 
         for p in posts:
             is_rec_tab = p.pop("_is_rec_tab", False)
@@ -337,22 +329,32 @@ def main():
                 p["content"] = prev["content"]
                 valid_posts.append(p)
             else:
-                content = fetch_post_content(
+                to_fetch.append((p, is_rec_tab))
+
+        # 신규 글 본문만 최대 4개 스레드로 병렬 수집
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            future_map = {
+                executor.submit(
+                    fetch_post_content,
                     p["gallery_id"],
                     p["post_no"],
                     p["title"],
                     p["subject"],
                     is_rec_tab,
-                )
+                ): p
+                for p, is_rec_tab in to_fetch
+            }
+
+            for fut in as_completed(future_map):
+                p = future_map[fut]
+                content = fut.result()
                 if content is None:
                     deleted_during_fetch.append(p["id"])
                 else:
                     p["content"] = content
                     valid_posts.append(p)
-                    if p["recommend"] >= 10:
+                    if p["recommend"] >= 15:
                         new_hot_posts.append(p)
-                new_content_count += 1
-                time.sleep(random.uniform(0.4, 0.85))
 
         if valid_posts:
             supabase.table("dc_posts").upsert(valid_posts, on_conflict="id").execute()
@@ -360,8 +362,7 @@ def main():
             supabase.table("dc_posts").delete().in_("id", deleted_during_fetch).execute()
 
         send_hot_alerts(new_hot_posts)
-        print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {new_content_count}건, 필터 제외: {len(deleted_during_fetch)}건)")
-        time.sleep(1.0)
+        print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {len(to_fetch)}건, 필터 제외: {len(deleted_during_fetch)}건)")
 
     cleanup_old_posts()
 
