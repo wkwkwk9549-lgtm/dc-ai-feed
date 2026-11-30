@@ -17,7 +17,7 @@
     }
     header {
       position: sticky; top: 0; z-index: 10;
-      background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(8px);
+      background: rgba(15, 23, 42, 0.94); backdrop-filter: blur(8px);
       padding: 12px 14px; border-bottom: 1px solid #1e293b;
     }
     .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px; }
@@ -30,6 +30,34 @@
     }
     .action-btn.crawl { background: #1d4ed8; color: #fff; border-color: #2563eb; font-weight: 600; }
     .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* 실시간 수집 게이지바 영역 */
+    .progress-wrap {
+      display: none; flex-direction: column; gap: 5px;
+      background: #1e293b; border: 1px solid #334155;
+      border-radius: 10px; padding: 8px 10px; margin-bottom: 8px;
+    }
+    .progress-wrap.active { display: flex; }
+    .progress-info {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11px; color: #cbd5e1;
+    }
+    .progress-stage { font-weight: 600; color: #60a5fa; }
+    .progress-eta { color: #94a3b8; font-variant-numeric: tabular-nums; }
+    .progress-track {
+      width: 100%; height: 6px; background: #0f172a;
+      border-radius: 999px; overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, #2563eb, #38bdf8);
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+    .progress-fill.done {
+      background: linear-gradient(90deg, #16a34a, #4ade80);
+    }
+
     .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
     .tabs::-webkit-scrollbar { display: none; }
     .tab {
@@ -140,6 +168,18 @@
         <button class="action-btn" id="refreshBtn" onclick="loadData()">새로고침</button>
       </div>
     </div>
+
+    <!-- 실시간 수집 게이지바 -->
+    <div class="progress-wrap" id="progressWrap">
+      <div class="progress-info">
+        <span class="progress-stage" id="progressStage">서버 연결 중...</span>
+        <span class="progress-eta" id="progressEta">0% · 예상 약 30초</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+    </div>
+
     <div class="tabs" id="tabs">
       <button class="tab active" data-sort="smart" onclick="setSort('smart', this)">✨ 내 취향순</button>
       <button class="tab" data-sort="recent" onclick="setSort('recent', this)">🕒 최신순</button>
@@ -181,6 +221,7 @@
     const GH_REPO = "dc-ai-feed";
     const GH_WORKFLOW = "crawl.yml";
     const GH_PAT_KEY = "dc_feed_gh_pat";
+    const AVG_CRAWL_SEC_KEY = "dc_feed_avg_crawl_sec";
 
     const READ_STORAGE_KEY = "dc_feed_read_ids";
     let readSet = new Set(JSON.parse(localStorage.getItem(READ_STORAGE_KEY) || "[]"));
@@ -192,8 +233,12 @@
     let onlyLiked = false;
     let onlyRecent6h = false;
     let isCrawling = false;
-    let pollTimers = [];
     let lastLoadedAt = 0;
+
+    // 진행률 타이머 핸들
+    let uiTickTimer = null;
+    let ghPollTimer = null;
+    let hideBarTimer = null;
 
     const STOPWORDS = new Set([
       "진짜", "오늘", "지금", "방금", "아까", "내일", "요즘", "그냥", "근데", "그래서",
@@ -369,14 +414,39 @@
       await db.from("user_weights").delete().eq("token", token);
     }
 
-    function clearPollTimers() {
-      pollTimers.forEach(id => clearTimeout(id));
-      pollTimers = [];
+    function stopProgressTimers() {
+      if (uiTickTimer) clearInterval(uiTickTimer);
+      if (ghPollTimer) clearInterval(ghPollTimer);
+      uiTickTimer = null;
+      ghPollTimer = null;
     }
 
-    function getFeedSignature(list) {
-      const maxPostNo = list.reduce((m, p) => Math.max(m, Number(p.post_no) || 0), 0);
-      return `${list.length}:${maxPostNo}`;
+    function updateProgressBar(percent, stageText, etaText, isDone = false) {
+      const wrap = document.getElementById("progressWrap");
+      const stageEl = document.getElementById("progressStage");
+      const etaEl = document.getElementById("progressEta");
+      const fillEl = document.getElementById("progressFill");
+
+      wrap.classList.add("active");
+      stageEl.textContent = stageText;
+      etaEl.textContent = etaText;
+      fillEl.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+      fillEl.classList.toggle("done", isDone);
+    }
+
+    async function fetchLatestWorkflowRun(pat) {
+      const res = await fetch(
+        `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/runs?per_page=1&_=${Date.now()}`,
+        {
+          headers: {
+            "Accept": "application/vnd.github+json",
+            "Authorization": `Bearer ${pat}`
+          }
+        }
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      return (data.workflow_runs && data.workflow_runs[0]) || null;
     }
 
     async function triggerCrawl() {
@@ -390,19 +460,30 @@
         localStorage.setItem(GH_PAT_KEY, pat);
       }
 
-      clearPollTimers();
-      isCrawling = true;
+      stopProgressTimers();
+      if (hideBarTimer) clearTimeout(hideBarTimer);
 
+      isCrawling = true;
       const btn = document.getElementById("crawlBtn");
       const statusTxt = document.getElementById("statusTxt");
       btn.disabled = true;
       btn.textContent = "수집중";
-      statusTxt.textContent = "즉시 조회 + 요청 중";
+      statusTxt.textContent = "수집 요청 중";
 
-      const beforeSig = getFeedSignature(posts);
-      await loadData();
+      // 이전 평균 실행시간 불러오기 (기본 30초)
+      const estTotalSec = Math.max(15, Math.min(90, Number(localStorage.getItem(AVG_CRAWL_SEC_KEY) || "30")));
+      const startTime = Date.now();
+      let ghStatus = "dispatching"; // dispatching -> queued -> in_progress -> completed
+      let prevRunId = null;
+      let targetRunId = null;
+
+      updateProgressBar(5, "1/4 수집 작업 요청 중...", `5% · 예상 약 ${estTotalSec}초`);
 
       try {
+        // 기존 최신 run ID 기록 (새로 생성된 실행을 정확히 구분하기 위함)
+        const latestBefore = await fetchLatestWorkflowRun(pat);
+        if (latestBefore) prevRunId = latestBefore.id;
+
         const res = await fetch(`https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/dispatches`, {
           method: "POST",
           headers: {
@@ -419,26 +500,78 @@
         }
         if (!res.ok) throw new Error(`GitHub 응답 오류 (${res.status})`);
 
-        const checkpoints = [5, 11, 18, 26];
-        checkpoints.forEach((sec, idx) => {
-          const timerId = setTimeout(async () => {
-            if (!isCrawling) return;
-            statusTxt.textContent = `반영 확인 (${idx + 1}/${checkpoints.length})`;
-            await loadData();
-            const afterSig = getFeedSignature(posts);
-            const isLast = idx === checkpoints.length - 1;
+        ghStatus = "queued";
 
-            if (afterSig !== beforeSig || isLast) {
-              clearPollTimers();
+        // 0.5초마다 게이지바 및 예상 남은 시간 부드럽게 갱신
+        uiTickTimer = setInterval(() => {
+          const elapsedSec = (Date.now() - startTime) / 1000;
+          const remainSec = Math.max(1, Math.ceil(estTotalSec - elapsedSec));
+
+          // 완료 전까지는 최대 94%까지만 부드럽게 상승
+          let pct = Math.min(94, Math.round((elapsedSec / estTotalSec) * 92) + 5);
+          let stageLabel = "2/4 GitHub 서버 대기 중...";
+
+          if (ghStatus === "in_progress") {
+            stageLabel = pct < 55
+              ? "3/4 특갤 목록·개념글 수집 중..."
+              : "3/4 신규 본문 분석·필터링 중...";
+          }
+
+          const etaLabel = elapsedSec <= estTotalSec
+            ? `${pct}% · 약 ${remainSec}초 남음 (${Math.floor(elapsedSec)}초 경과)`
+            : `${pct}% · 마무리 중 (${Math.floor(elapsedSec)}초 경과)`;
+
+          updateProgressBar(pct, stageLabel, etaLabel, false);
+        }, 500);
+
+        // 2초마다 실제 GitHub Actions 실행 상태 확인
+        ghPollTimer = setInterval(async () => {
+          const elapsedSec = (Date.now() - startTime) / 1000;
+          const run = await fetchLatestWorkflowRun(pat);
+
+          if (run && (run.id !== prevRunId || run.id === targetRunId)) {
+            targetRunId = run.id;
+            ghStatus = run.status; // queued, in_progress, completed
+
+            if (run.status === "completed") {
+              stopProgressTimers();
+              const actualSec = Math.max(10, Math.round(elapsedSec));
+              // 다음번 예상 시간을 실제 걸린 시간과 가중 평균 내어 자동 보정
+              const nextEst = Math.round(estTotalSec * 0.4 + actualSec * 0.6);
+              localStorage.setItem(AVG_CRAWL_SEC_KEY, String(nextEst));
+
+              updateProgressBar(98, "4/4 DB 반영 및 화면 갱신 중...", "98% · 거의 완료", false);
+              await loadData();
+
+              updateProgressBar(100, "✅ 수집 완료!", `100% · 총 ${actualSec}초 소요`, true);
               isCrawling = false;
               btn.disabled = false;
               btn.textContent = "⚡ 수집";
+
+              hideBarTimer = setTimeout(() => {
+                document.getElementById("progressWrap").classList.remove("active");
+              }, 4500);
+              return;
             }
-          }, sec * 1000);
-          pollTimers.push(timerId);
-        });
+          }
+
+          // 안전장치: 75초 초과 시 강제 종료 및 새로고침
+          if (elapsedSec > 75) {
+            stopProgressTimers();
+            await loadData();
+            updateProgressBar(100, "✅ 피드 갱신 완료", "100% · 완료", true);
+            isCrawling = false;
+            btn.disabled = false;
+            btn.textContent = "⚡ 수집";
+            hideBarTimer = setTimeout(() => {
+              document.getElementById("progressWrap").classList.remove("active");
+            }, 4000);
+          }
+        }, 2000);
+
       } catch (err) {
-        clearPollTimers();
+        stopProgressTimers();
+        document.getElementById("progressWrap").classList.remove("active");
         alert(err.message);
         statusTxt.textContent = "수집 실패";
         isCrawling = false;
@@ -499,7 +632,7 @@
 
         lastLoadedAt = Date.now();
         const now = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-        if (!isCrawling) statusTxt.textContent = `${posts.length}건 (${now})`;
+        statusTxt.textContent = `${posts.length}건 (${now})`;
         render();
       } catch (err) {
         statusTxt.textContent = "오류 발생";
@@ -521,7 +654,6 @@
       const tokens = extractTokens(post);
       const upserts = tokens.map(t => {
         const cur = weights[t] || 0;
-        // 수동 차단(-500 이하)은 유지하되 일반 학습 토큰은 -15 ~ +15 범위로 클램핑
         const nextScore = cur <= -500 ? cur : Math.max(-15, Math.min(15, cur + delta));
         weights[t] = nextScore;
         return { token: t, score: nextScore, updated_at: new Date().toISOString() };
