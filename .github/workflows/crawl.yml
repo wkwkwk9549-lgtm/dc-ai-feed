@@ -2,7 +2,7 @@ name: Crawl DC AI Galleries
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "0/10 * * * *"
   workflow_dispatch:
 
 jobs:
@@ -13,6 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
       - run: pip install -r requirements.txt
       - name: Run scraper
         env:
