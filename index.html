@@ -31,7 +31,6 @@
     .action-btn.crawl { background: #1d4ed8; color: #fff; border-color: #2563eb; font-weight: 600; }
     .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-    /* 실시간 수집 게이지바 영역 */
     .progress-wrap {
       display: none; flex-direction: column; gap: 5px;
       background: #1e293b; border: 1px solid #334155;
@@ -77,6 +76,7 @@
     .badge {
       background: #334155; color: #e2e8f0; padding: 2px 6px; border-radius: 5px; font-weight: 600;
     }
+    .author-tag { color: #cbd5e1; max-width: 125px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .hot-badge {
       background: #78350f; color: #fde68a; border: 1px solid #f59e0b;
       padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: 700;
@@ -102,15 +102,16 @@
       background: #0f172a; border: 1px solid #334155; color: #7dd3fc;
       padding: 4px 8px; border-radius: 6px; font-size: 11px; text-decoration: none;
     }
-    .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; }
-    .stats { font-size: 11px; color: #64748b; }
-    .btns { display: flex; gap: 6px; }
+    .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; gap: 4px; }
+    .stats { font-size: 11px; color: #64748b; white-space: nowrap; }
+    .btns { display: flex; gap: 5px; }
     .fb-btn {
       background: #0f172a; border: 1px solid #334155; color: #cbd5e1;
-      padding: 5px 10px; border-radius: 8px; font-size: 12px; cursor: pointer;
+      padding: 5px 8px; border-radius: 8px; font-size: 12px; cursor: pointer; white-space: nowrap;
     }
     .fb-btn.on-like { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
     .fb-btn.on-dislike { background: #450a0a; border-color: #ef4444; color: #fecaca; }
+    .fb-btn.ban-author { color: #fca5a5; border-color: #7f1d1d; }
 
     /* 키워드 관리 모달 */
     .modal-backdrop {
@@ -169,11 +170,10 @@
       </div>
     </div>
 
-    <!-- 실시간 수집 게이지바 -->
     <div class="progress-wrap" id="progressWrap">
       <div class="progress-info">
         <span class="progress-stage" id="progressStage">서버 연결 중...</span>
-        <span class="progress-eta" id="progressEta">0% · 예상 약 30초</span>
+        <span class="progress-eta" id="progressEta">0% · 예상 약 25초</span>
       </div>
       <div class="progress-track">
         <div class="progress-fill" id="progressFill"></div>
@@ -196,24 +196,24 @@
   <div class="modal-backdrop" id="kwModal" onclick="if(event.target===this) closeKwModal()">
     <div class="modal-sheet">
       <div class="modal-head">
-        <h2>⚙️ 취향 · 차단 키워드 관리</h2>
+        <h2>⚙️ 취향 · 차단 (키워드 / 작성자) 관리</h2>
         <button class="close-btn" onclick="closeKwModal()">닫기</button>
       </div>
       <div class="kw-form">
-        <input type="text" class="kw-input" id="kwInput" placeholder="예: claude, 친목, sub:정보" onkeydown="if(event.key==='Enter') addKeyword(10)" />
+        <input type="text" class="kw-input" id="kwInput" placeholder="예: claude, sub:정보, author:식별코드" onkeydown="if(event.key==='Enter') addKeyword(10)" />
         <button class="kw-btn boost" onclick="addKeyword(10)">🚀 +10점</button>
         <button class="kw-btn block" onclick="addKeyword(-999)">🚫 완전차단</button>
       </div>
       <p class="kw-hint">
-        - <b>완전차단(-999점)</b> 등록 시 해당 단어가 들어간 글은 피드에서 완전히 숨겨집니다.<br/>
-        - 말머리 제어는 <b>sub:일반</b>, <b>sub:정보</b> 형식으로 입력하세요.
+        - <b>완전차단(-999점)</b> 등록 시 다음 수집부터 해당 글/작성자는 아예 가져오지 않습니다.<br/>
+        - 말머리는 <b>sub:일반</b>, 작성자는 <b>author:식별코드</b> 형식으로 관리됩니다.
       </p>
       <div class="kw-list" id="kwList"></div>
     </div>
   </div>
 
   <script>
-   const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
+    const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
     const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -272,6 +272,17 @@
       return { text: rawContent, extLink: "" };
     }
 
+    // "닉네임(식별코드)"에서 식별코드 또는 전체 문자열 추출
+    function getAuthorIdentifier(authorStr) {
+      if (!authorStr) return "";
+      const m = authorStr.match(/\(([^)]+)\)$/);
+      // 유동 IP(숫자.숫자 형태)면 "닉네임(IP)" 전체를 식별자로, 고정닉 uid면 uid만 식별자로 사용
+      if (m && !/^\d+\.\d+$/.test(m[1])) {
+        return m[1].toLowerCase();
+      }
+      return authorStr.toLowerCase();
+    }
+
     function extractTokens(post) {
       const tokens = new Set();
       if (post.subject) tokens.add(`sub:${post.subject.toLowerCase()}`);
@@ -298,9 +309,15 @@
       const { text } = parseContentAndLink(post.content);
       const fullTextLower = `${post.title} ${text}`.toLowerCase();
       const subjToken = post.subject ? `sub:${post.subject.toLowerCase()}` : "";
+      const authorFull = (post.author || "").toLowerCase();
+      const authorKey = getAuthorIdentifier(post.author);
+
       for (const [token, score] of Object.entries(weights)) {
         if (score <= -500) {
-          if (token.startsWith("sub:")) {
+          if (token.startsWith("author:")) {
+            const target = token.slice(7);
+            if (target && (target === authorKey || target === authorFull)) return true;
+          } else if (token.startsWith("sub:")) {
             if (subjToken === token) return true;
           } else if (fullTextLower.includes(token)) {
             return true;
@@ -317,7 +334,7 @@
       return rec >= 10 || (views >= 250 && rec >= 7 && recRatio >= 0.035);
     }
 
-function calcScore(post) {
+    function calcScore(post) {
       const tokens = extractTokens(post);
       let pref = 0;
       tokens.forEach(t => { pref += (weights[t] || 0); });
@@ -326,7 +343,7 @@ function calcScore(post) {
       const fullTextLower = `${post.title} ${text}`.toLowerCase();
       const tokenSet = new Set(tokens);
       for (const [kw, score] of Object.entries(weights)) {
-        if (score >= 10 && !kw.startsWith("sub:") && !tokenSet.has(kw) && fullTextLower.includes(kw)) {
+        if (score >= 10 && !kw.startsWith("sub:") && !kw.startsWith("author:") && !tokenSet.has(kw) && fullTextLower.includes(kw)) {
           pref += score;
         }
       }
@@ -339,20 +356,50 @@ function calcScore(post) {
       const ratioBonus = rec >= 3 ? Math.min(3, recRatio * 50) : 0;
       const hotBonus = isHotPost(post) ? 3.0 : 0;
 
-      // 1. 기본 원점수 계산 (최소 1점 이상 보장해 마이너스 방지)
       const baseScore = Math.max(1, pref * 1.5 + recBonus + ratioBonus + hotBonus + 4);
-
-      // 2. 시간 감쇠 (반감기 약 6시간 기준 나눗셈 -> 절대 마이너스가 안 됨)
       const ageHours = Math.max(0, (Date.now() - new Date(post.created_at).getTime()) / 3600000);
       const timeDecay = Math.pow(1 + ageHours / 6, 0.85);
       let finalScore = baseScore / timeDecay;
 
-      // 3. 이미 읽은 글은 안 읽은 새 글에 자리를 양보하도록 40% 감점
       if (readSet.has(post.id)) {
         finalScore *= 0.6;
       }
 
       return Number(finalScore.toFixed(1));
+    }
+
+    async function blockAuthor(postId) {
+      const post = posts.find(p => p.id === postId);
+      if (!post || !post.author) return;
+
+      const key = getAuthorIdentifier(post.author);
+      if (!key) return;
+
+      if (!confirm(`작성자 [${post.author}]을(를) 차단할까요?\n앞으로 이 식별코드/닉네임의 글은 수집되지 않습니다.`)) {
+        return;
+      }
+
+      const token = `author:${key}`;
+      weights[token] = -999;
+
+      // 현재 피드에서 해당 작성자 글 즉시 제거 및 DB 정리
+      const targetIds = posts
+        .filter(p => {
+          const pKey = getAuthorIdentifier(p.author);
+          return pKey === key || (p.author || "").toLowerCase() === (post.author || "").toLowerCase();
+        })
+        .map(p => p.id);
+
+      posts = posts.filter(p => !targetIds.includes(p.id));
+      render();
+
+      await Promise.all([
+        db.from("user_weights").upsert(
+          { token, score: -999, updated_at: new Date().toISOString() },
+          { on_conflict: "token" }
+        ),
+        targetIds.length ? db.from("dc_posts").delete().in_("id", targetIds) : Promise.resolve()
+      ]);
     }
 
     async function deletePost(postId) {
@@ -378,7 +425,7 @@ function calcScore(post) {
         .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
 
       if (!entries.length) {
-        listEl.innerHTML = "<p style='color:#64748b;font-size:12px;padding:12px 0;'>등록되거나 학습된 키워드가 아직 없습니다.</p>";
+        listEl.innerHTML = "<p style='color:#64748b;font-size:12px;padding:12px 0;'>등록되거나 학습된 키워드/작성자가 없습니다.</p>";
         return;
       }
 
@@ -402,7 +449,7 @@ function calcScore(post) {
       const input = document.getElementById("kwInput");
       let kw = input.value.trim().toLowerCase();
       if (!kw) return;
-      if (!kw.startsWith("sub:")) {
+      if (!kw.startsWith("sub:") && !kw.startsWith("author:")) {
         kw = stripJosa(kw);
       }
       input.value = "";
@@ -581,7 +628,6 @@ function calcScore(post) {
         return true;
       }
 
-      // 수동 실행 또는 cron 실행이 마침 돌아가고 있는지 확인
       const latest = await fetchLatestWorkflowRun(pat);
       if (latest && (latest.status === "queued" || latest.status === "in_progress")) {
         const startTime = new Date(latest.created_at).getTime();
@@ -793,6 +839,7 @@ function calcScore(post) {
         const isRead = readSet.has(p.id);
         const { text, extLink } = parseContentAndLink(p.content);
         const safeSnippet = text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const safeAuthor = (p.author || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         let linkDomain = "";
         if (extLink) {
           try { linkDomain = new URL(extLink).hostname.replace(/^www\./, ""); } catch {}
@@ -804,6 +851,7 @@ function calcScore(post) {
               <span class="badge">${p.gallery_name}</span>
               ${p._hot ? `<span class="hot-badge">🔥 인기</span>` : ""}
               ${p.subject ? `<span>[${p.subject}]</span>` : ""}
+              ${safeAuthor ? `<span class="author-tag">${safeAuthor}</span>` : ""}
               <span>${new Date(p.created_at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
               ${isRead ? `<span class="read-badge">읽음</span>` : ""}
               <span class="score-tag">취향 ${p._score}</span>
@@ -816,7 +864,8 @@ function calcScore(post) {
               <div class="btns">
                 <button class="fb-btn ${p.feedback === 1 ? 'on-like' : ''}" onclick="vote('${p.id}', 1)">👍 좋음</button>
                 <button class="fb-btn ${p.feedback === -1 ? 'on-dislike' : ''}" onclick="vote('${p.id}', -1)">👎 싫음</button>
-                <button class="fb-btn" onclick="deletePost('${p.id}')" title="삭제된 글 숨기기">🗑️</button>
+                ${safeAuthor ? `<button class="fb-btn ban-author" onclick="blockAuthor('${p.id}')" title="이 작성자 영구 차단">🚫 차단</button>` : ""}
+                <button class="fb-btn" onclick="deletePost('${p.id}')" title="이 글만 숨기기">🗑️</button>
               </div>
             </div>
           </article>
