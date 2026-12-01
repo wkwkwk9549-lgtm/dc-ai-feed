@@ -3,579 +3,917 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <title>디메 맞춤 피드</title>
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>내 특갤 피드</title>
+  <link rel="manifest" href='data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%EB%82%B4%20%ED%8A%B9%EA%B0%A4%20%ED%94%BC%EB%93%9C%22%2C%22short_name%22%3A%22%ED%8A%B9%EA%B0%A4%20%ED%94%BC%EB%93%9C%22%2C%22start_url%22%3A%22.%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230f172a%22%2C%22theme_color%22%3A%22%230f172a%22%7D' />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: #111827; color: #f3f4f6; padding: 14px; overflow-anchor: none; }
-    header { position: sticky; top: 0; background: #111827; padding: 8px 0 10px; z-index: 10; border-bottom: 1px solid #1f2937; margin-bottom: 14px; }
-    .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    h1 { font-size: 16px; font-weight: 700; color: #60a5fa; }
-    .controls { display: flex; gap: 5px; flex-wrap: wrap; }
-    button { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; padding: 6px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
-    button.auto-on { background: #065f46; border-color: #10b981; color: #ecfdf5; font-weight: 600; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif;
+      background: #0f172a; color: #f1f5f9; padding-bottom: 40px;
+    }
+    header {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(15, 23, 42, 0.94); backdrop-filter: blur(8px);
+      padding: 12px 14px; border-bottom: 1px solid #1e293b;
+    }
+    .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px; }
+    h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
+    .right-box { display: flex; align-items: center; gap: 6px; }
+    .status-txt { font-size: 11px; color: #94a3b8; white-space: nowrap; }
+    .action-btn {
+      background: #1e293b; color: #93c5fd; border: 1px solid #334155;
+      padding: 5px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; white-space: nowrap;
+    }
+    .action-btn.crawl { background: #1d4ed8; color: #fff; border-color: #2563eb; font-weight: 600; }
+    .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-    /* 진행 상태 배너 */
-    .scraper-banner { display: none; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
-    .scraper-banner.show { display: block; }
-    .scraper-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 6px; gap: 8px; }
-    .scraper-step { color: #93c5fd; font-weight: 600; }
-    .scraper-timer { color: #fbbf24; font-weight: 600; white-space: nowrap; }
-    .scraper-track { width: 100%; height: 6px; background: #0f172a; border-radius: 999px; overflow: hidden; }
-    .scraper-fill { width: 10%; height: 100%; background: linear-gradient(90deg, #3b82f6, #60a5fa); transition: width 0.4s ease; }
+    .progress-wrap {
+      display: none; flex-direction: column; gap: 5px;
+      background: #1e293b; border: 1px solid #334155;
+      border-radius: 10px; padding: 8px 10px; margin-bottom: 8px;
+    }
+    .progress-wrap.active { display: flex; }
+    .progress-info {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11px; color: #cbd5e1;
+    }
+    .progress-stage { font-weight: 600; color: #60a5fa; }
+    .progress-eta { color: #94a3b8; font-variant-numeric: tabular-nums; }
+    .progress-track {
+      width: 100%; height: 6px; background: #0f172a;
+      border-radius: 999px; overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, #2563eb, #38bdf8);
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+    .progress-fill.done {
+      background: linear-gradient(90deg, #16a34a, #4ade80);
+    }
 
-    .card { background: #1f2937; border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid #374151; transition: opacity 0.2s; }
-    .card.read { opacity: 0.55; }
-    .meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #9ca3af; margin-bottom: 6px; gap: 6px; }
-    .meta-left { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-    .meta-right { display: flex; align-items: center; gap: 6px; shrink: 0; }
-    .score { font-weight: 700; color: #34d399; }
-    .score.neg { color: #f87171; }
-    .btn-block-user { background: #3f1d24; border: 1px solid #7f1d1d; color: #fca5a5; padding: 2px 6px; border-radius: 5px; font-size: 10px; font-weight: 600; }
-    .btn-block-user:hover { background: #7f1d1d; color: #fff; }
-    .title { font-size: 15px; font-weight: 600; color: #fff; text-decoration: none; display: block; margin-bottom: 8px; line-height: 1.4; }
-    .preview { font-size: 13px; color: #d1d5db; line-height: 1.45; margin-bottom: 10px; word-break: break-all; }
-    .actions { display: flex; gap: 8px; }
-    .actions button { flex: 1; padding: 8px; font-size: 13px; font-weight: 600; }
-    .actions button.voted-like { background: #065f46; border-color: #10b981; color: #ecfdf5; }
-    .actions button.voted-dislike { background: #7f1d1d; border-color: #ef4444; color: #fef2f2; }
+    .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab {
+      background: #1e293b; color: #94a3b8; border: none;
+      padding: 6px 11px; border-radius: 999px; font-size: 12px; white-space: nowrap; cursor: pointer;
+    }
+    .tab.active { background: #3b82f6; color: #fff; font-weight: 600; }
+    .feed { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+    .card {
+      background: #1e293b; border-radius: 12px; padding: 12px 14px;
+      border: 1px solid #334155; display: flex; flex-direction: column; gap: 8px;
+    }
+    .card.hot { border-color: #f59e0b; background: linear-gradient(180deg, #27231d 0%, #1e293b 100%); }
+    .card.liked { border-color: #22c55e; }
+    .card.disliked { opacity: 0.45; }
+    .meta { display: flex; gap: 5px; align-items: center; font-size: 11px; color: #94a3b8; flex-wrap: wrap; }
+    .badge {
+      background: #334155; color: #e2e8f0; padding: 2px 6px; border-radius: 5px; font-weight: 600;
+    }
+    .author-tag { color: #cbd5e1; max-width: 125px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hot-badge {
+      background: #78350f; color: #fde68a; border: 1px solid #f59e0b;
+      padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: 700;
+    }
+    .read-badge {
+      background: #0f172a; color: #64748b; border: 1px solid #334155;
+      padding: 1px 5px; border-radius: 4px; font-size: 10px;
+    }
+    .score-tag { margin-left: auto; color: #60a5fa; font-weight: 600; }
+    .title {
+      color: #f8fafc; text-decoration: none; font-size: 15px; line-height: 1.4; font-weight: 500;
+      word-break: keep-all;
+    }
+    .card.read .title { color: #64748b; font-weight: 400; }
+    .snippet {
+      font-size: 12px; color: #94a3b8; line-height: 1.4;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden; word-break: keep-all;
+    }
+    .card.read .snippet { color: #475569; }
+    .ext-link {
+      display: inline-flex; align-items: center; gap: 4px; width: fit-content;
+      background: #0f172a; border: 1px solid #334155; color: #7dd3fc;
+      padding: 4px 8px; border-radius: 6px; font-size: 11px; text-decoration: none;
+    }
+    .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; gap: 4px; }
+    .stats { font-size: 11px; color: #64748b; white-space: nowrap; }
+    .btns { display: flex; gap: 5px; }
+    .fb-btn {
+      background: #0f172a; border: 1px solid #334155; color: #cbd5e1;
+      padding: 5px 8px; border-radius: 8px; font-size: 12px; cursor: pointer; white-space: nowrap;
+    }
+    .fb-btn.on-like { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
+    .fb-btn.on-dislike { background: #450a0a; border-color: #ef4444; color: #fecaca; }
+    .fb-btn.ban-author { color: #fca5a5; border-color: #7f1d1d; }
 
-    .modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 50; justify-content: center; align-items: center; padding: 16px; }
-    .modal-bg.open { display: flex; }
-    .modal { background: #1f2937; border: 1px solid #374151; border-radius: 14px; width: 100%; max-width: 420px; max-height: 80vh; display: flex; flex-direction: column; padding: 16px; }
-    .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-    .modal-header h2 { font-size: 16px; color: #fff; }
-    .kw-form { display: flex; gap: 6px; margin-bottom: 12px; }
-    .kw-form input { background: #111827; border: 1px solid #374151; color: #fff; padding: 8px; border-radius: 8px; font-size: 13px; }
-    .kw-form input[type="text"] { flex: 1; }
-    .kw-form input[type="number"] { width: 70px; text-align: center; }
-    .kw-list { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 6px; }
-    .kw-item { display: flex; justify-content: space-between; align-items: center; background: #111827; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
-    .kw-btns { display: flex; gap: 4px; }
+    /* 키워드 관리 모달 */
+    .modal-backdrop {
+      display: none; position: fixed; inset: 0; z-index: 50;
+      background: rgba(2, 6, 23, 0.8); backdrop-filter: blur(4px);
+      align-items: flex-end; justify-content: center;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-sheet {
+      width: 100%; max-width: 540px; max-height: 82vh;
+      background: #1e293b; border-top-left-radius: 18px; border-top-right-radius: 18px;
+      border-top: 1px solid #334155; padding: 16px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; }
+    .modal-head h2 { font-size: 16px; font-weight: 700; }
+    .close-btn {
+      background: #334155; color: #e2e8f0; border: none;
+      padding: 4px 10px; border-radius: 8px; font-size: 13px; cursor: pointer;
+    }
+    .kw-form { display: flex; gap: 6px; }
+    .kw-input {
+      flex: 1; background: #0f172a; border: 1px solid #334155; color: #f8fafc;
+      padding: 8px 10px; border-radius: 8px; font-size: 13px; outline: none;
+    }
+    .kw-input:focus { border-color: #3b82f6; }
+    .kw-btn {
+      border: none; padding: 8px 11px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    .kw-btn.boost { background: #14532d; color: #bbf7d0; border: 1px solid #22c55e; }
+    .kw-btn.block { background: #450a0a; color: #fecaca; border: 1px solid #ef4444; }
+    .kw-hint { font-size: 11px; color: #94a3b8; line-height: 1.4; }
+    .kw-list {
+      overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px;
+    }
+    .kw-item {
+      display: flex; justify-content: space-between; align-items: center;
+      background: #0f172a; border: 1px solid #334155; padding: 7px 10px; border-radius: 8px; font-size: 13px;
+    }
+    .kw-score.pos { color: #4ade80; font-weight: 600; }
+    .kw-score.neg { color: #f87171; font-weight: 600; }
+    .kw-score.ban { color: #ef4444; font-weight: 700; }
+    .kw-del {
+      background: transparent; border: 1px solid #475569; color: #94a3b8;
+      padding: 2px 7px; border-radius: 6px; font-size: 11px; margin-left: 8px; cursor: pointer;
+    }
   </style>
 </head>
 <body>
-  <header id="mainHeader">
+  <header>
     <div class="top-row">
-      <h1 id="pageTitle">디메 맞춤 피드</h1>
-      <div class="controls">
-        <button id="autoLoopBtn" class="auto-on" onclick="toggleAutoLoop()">🔄 자동갱신 ON</button>
-        <button onclick="openKwModal()">⚙️ 키워드·차단</button>
-        <button onclick="markAllRead()">모두 읽음</button>
-        <button id="refreshBtn" onclick="manualRefresh()">새로고침</button>
+      <h1>🤖 내 특갤 피드</h1>
+      <div class="right-box">
+        <span class="status-txt" id="statusTxt">대기 중</span>
+        <button class="action-btn crawl" id="crawlBtn" onclick="triggerCrawl()">⚡ 수집</button>
+        <button class="action-btn" id="refreshBtn" onclick="loadData()">새로고침</button>
       </div>
     </div>
-    <div class="controls">
-      <button id="sortScore" class="active" onclick="setSort('score')">추천순</button>
-      <button id="sortTime" onclick="setSort('time')">최신순</button>
-      <button id="toggleUnread" onclick="toggleUnreadOnly()">안읽음만</button>
+
+    <div class="progress-wrap" id="progressWrap">
+      <div class="progress-info">
+        <span class="progress-stage" id="progressStage">서버 연결 중...</span>
+        <span class="progress-eta" id="progressEta">0% · 예상 약 25초</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-sort="smart" onclick="setSort('smart', this)">✨ 내 취향순</button>
+      <button class="tab" data-sort="recent" onclick="setSort('recent', this)">🕒 최신순</button>
+      <button class="tab" id="recent6hToggle" onclick="toggleRecent6h(this)">⚡ 6시간 이내</button>
+      <button class="tab" id="likedToggle" onclick="toggleLiked(this)">👍 보관함</button>
+      <button class="tab" id="unreadToggle" onclick="toggleUnread(this)">👀 안 읽음</button>
+      <button class="tab" onclick="openKwModal()">⚙️ 키워드</button>
     </div>
   </header>
 
-  <div id="scraperBanner" class="scraper-banner">
-    <div class="scraper-top">
-      <span id="scraperStep" class="scraper-step">수집 준비 중...</span>
-      <span id="scraperTimer" class="scraper-timer">경과 0초 · 약 25초 남음</span>
-    </div>
-    <div class="scraper-track">
-      <div id="scraperFill" class="scraper-fill"></div>
-    </div>
-  </div>
+  <main class="feed" id="feed">불러오는 중...</main>
 
-  <div id="feed">로딩 중...</div>
-
-  <div id="kwModal" class="modal-bg" onclick="if(event.target===this) closeKwModal()">
-    <div class="modal">
-      <div class="modal-header">
-        <h2>키워드·차단 이용자 관리</h2>
-        <button onclick="closeKwModal()">닫기</button>
+  <!-- 키워드 관리 모달 -->
+  <div class="modal-backdrop" id="kwModal" onclick="if(event.target===this) closeKwModal()">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h2>⚙️ 취향 · 차단 (키워드 / 작성자) 관리</h2>
+        <button class="close-btn" onclick="closeKwModal()">닫기</button>
       </div>
       <div class="kw-form">
-        <input type="text" id="newKwInput" placeholder="단어 또는 작성자:닉네임" />
-        <input type="number" id="newKwWeight" value="-100" />
-        <button class="active" onclick="saveCustomKeyword()">적용</button>
+        <input type="text" class="kw-input" id="kwInput" placeholder="예: claude, sub:정보, author:식별코드" onkeydown="if(event.key==='Enter') addKeyword(10)" />
+        <button class="kw-btn boost" onclick="addKeyword(10)">🚀 +10점</button>
+        <button class="kw-btn block" onclick="addKeyword(-999)">🚫 완전차단</button>
       </div>
-      <div style="font-size:11px; color:#9ca3af; margin-bottom:8px;">
-        * +5 이상: 최상단 추천 / -10 이하: 피드 영구 숨김 (초기화 시 복구)
-      </div>
-      <div id="kwList" class="kw-list"></div>
+      <p class="kw-hint">
+        - <b>완전차단(-999점)</b> 등록 시 다음 수집부터 해당 글/작성자는 아예 가져오지 않습니다.<br/>
+        - 말머리는 <b>sub:일반</b>, 작성자는 <b>author:식별코드</b> 형식으로 관리됩니다.
+      </p>
+      <div class="kw-list" id="kwList"></div>
     </div>
   </div>
 
   <script>
     const SUPABASE_URL = "https://kfmqoicilcunpahxgyek.supabase.co";
-    const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
-    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtmbXFvaWNpbGN1bnBhaHhneWVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2ODY0NDcsImV4cCI6MjExMTI2MjQ0N30.s-amBbpBGMSVTMtaiQGVVwVBd8oxXGPGLfLgKwGFhB8";
+    const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-    const GITHUB_OWNER = "wkwkwk9549-lgtm";
-    const GITHUB_REPO = "dime-feed";
-    const WORKFLOW_FILE = "scrape.yml";
-    let GITHUB_TOKEN = localStorage.getItem("dime_gh_token") || "";
+    const GH_OWNER = "wkwkwk9549-lgtm";
+    const GH_REPO = "dc-ai-feed";
+    const GH_WORKFLOW = "crawl.yml";
+    const GH_PAT_KEY = "dc_feed_gh_pat";
+    const AVG_CRAWL_SEC_KEY = "dc_feed_avg_crawl_sec";
+    const CRAWL_STATE_KEY = "dc_feed_active_crawl";
 
-    const EXPECTED_TOTAL_SEC = 25;
-    const AUTO_REPEAT_GAP_MS = 25000;
-    let autoLoopEnabled = localStorage.getItem("dime_auto_loop") !== "false";
-
-    let localBootStart = parseInt(localStorage.getItem("dime_boot_start") || "0", 10);
-    let lastFinishedTime = parseInt(localStorage.getItem("dime_last_finished") || "0", 10);
-    let lastTriggerTime = localBootStart;
-    let wasRunning = localBootStart > 0 && (Date.now() - localBootStart < (EXPECTED_TOTAL_SEC + 25) * 1000);
-    let pollCounter = 0;
-    let latestStatus = { status: "idle", step_message: "", progress: 0 };
+    const READ_STORAGE_KEY = "dc_feed_read_ids";
+    let readSet = new Set(JSON.parse(localStorage.getItem(READ_STORAGE_KEY) || "[]"));
 
     let posts = [];
     let weights = {};
-    let sortMode = "score";
-    let unreadOnly = false;
-    let votedMap = JSON.parse(localStorage.getItem("dime_voted_map") || "{}");
+    let currentSort = "smart";
+    let onlyUnread = false;
+    let onlyLiked = false;
+    let onlyRecent6h = false;
+    let isCrawling = false;
+    let lastLoadedAt = 0;
 
-    function setBootStart(ts) {
-      localBootStart = ts;
-      if (ts > 0) localStorage.setItem("dime_boot_start", String(ts));
-      else localStorage.removeItem("dime_boot_start");
-    }
+    let uiTickTimer = null;
+    let ghPollTimer = null;
+    let hideBarTimer = null;
 
-    function setLastFinished(ts) {
-      lastFinishedTime = ts;
-      if (ts > 0) localStorage.setItem("dime_last_finished", String(ts));
-    }
+    const STOPWORDS = new Set([
+      "진짜", "오늘", "지금", "방금", "아까", "내일", "요즘", "그냥", "근데", "그래서",
+      "이거", "저거", "그거", "뭐임", "뭐냐", "뭔가", "왜이럼", "어떻게", "어떡함",
+      "질문", "질문좀", "있음", "없음", "있냐", "없냐", "가능", "불가능", "정도",
+      "완전", "너무", "존나", "개추", "추천", "개념", "ㅇㅇ", "ㅋㅋ", "ㅎㅎ", "ㅠㅠ",
+      "사람", "생각", "느낌", "이유", "문제", "상황", "현황", "근황", "이번", "다음"
+    ]);
 
-    function updateAutoBtnUI() {
-      const btn = document.getElementById("autoLoopBtn");
-      if (!btn) return;
-      if (autoLoopEnabled) {
-        btn.classList.add("auto-on");
-        btn.innerText = "🔄 자동갱신 ON";
-      } else {
-        btn.classList.remove("auto-on");
-        btn.innerText = "⏸ 자동갱신 OFF";
+    function stripJosa(word) {
+      if (!/[가-힣]$/.test(word)) return word;
+      const suffixes = [
+        "에서는", "에게는", "으로는", "이라고", "이라는", "이나마",
+        "에서", "에게", "한테", "으로", "부터", "까지", "처럼", "보다", "마저", "조차", "밖에", "이랑", "하고", "이나", "인가", "인지", "인데", "인데도",
+        "은", "는", "이", "가", "을", "를", "에", "의", "도", "만", "로", "와", "과", "랑", "나", "야", "임", "함", "됨"
+      ];
+      for (const s of suffixes) {
+        if (word.endsWith(s) && word.length - s.length >= 2) {
+          return word.slice(0, -s.length);
+        }
       }
+      return word;
     }
 
-    function toggleAutoLoop() {
-      autoLoopEnabled = !autoLoopEnabled;
-      localStorage.setItem("dime_auto_loop", String(autoLoopEnabled));
-      updateAutoBtnUI();
-      if (autoLoopEnabled && !wasRunning) triggerScrape(true);
-    }
-
-    function formatSec(sec) {
-      if (sec < 60) return `${sec}초`;
-      const m = Math.floor(sec / 60);
-      const s = sec % 60;
-      return s > 0 ? `${m}분 ${s}초` : `${m}분`;
-    }
-
-    async function triggerScrape(isAuto = false) {
-      const now = Date.now();
-      if (localBootStart > 0 && (now - localBootStart < (EXPECTED_TOTAL_SEC + 20) * 1000)) {
-        wasRunning = true;
-        updateProgressUI();
-        return;
+    function parseContentAndLink(rawContent) {
+      if (!rawContent) return { text: "", extLink: "" };
+      const match = rawContent.match(/^\[LINK:(https?:\/\/[^\]]+)\]\s*(.*)$/s);
+      if (match) {
+        return { extLink: match[1], text: match[2] };
       }
+      return { text: rawContent, extLink: "" };
+    }
 
-      if (!GITHUB_TOKEN) {
-        if (isAuto) return;
-        const input = prompt("새로고침 시 자동 수집을 위한 GitHub 토큰(github_pat_...)을 입력하세요.\n(최초 1회만 입력하면 기기에 저장됩니다)");
-        if (input && input.trim()) {
-          GITHUB_TOKEN = input.trim();
-          localStorage.setItem("dime_gh_token", GITHUB_TOKEN);
-        } else {
-          return;
+    // "닉네임(식별코드)"에서 식별코드 또는 전체 문자열 추출
+    function getAuthorIdentifier(authorStr) {
+      if (!authorStr) return "";
+      const m = authorStr.match(/\(([^)]+)\)$/);
+      // 유동 IP(숫자.숫자 형태)면 "닉네임(IP)" 전체를 식별자로, 고정닉 uid면 uid만 식별자로 사용
+      if (m && !/^\d+\.\d+$/.test(m[1])) {
+        return m[1].toLowerCase();
+      }
+      return authorStr.toLowerCase();
+    }
+
+    function extractTokens(post) {
+      const tokens = new Set();
+      if (post.subject) tokens.add(`sub:${post.subject.toLowerCase()}`);
+
+      const { text } = parseContentAndLink(post.content);
+      const combinedText = `${post.title} ${text.slice(0, 300)}`;
+      const rawWords = combinedText
+        .toLowerCase()
+        .replace(/[^가-힣a-z0-9\s]/g, " ")
+        .split(/\s+/);
+
+      for (const raw of rawWords) {
+        if (raw.length < 2) continue;
+        const clean = stripJosa(raw);
+        if (clean.length < 2) continue;
+        if (STOPWORDS.has(clean) || STOPWORDS.has(raw)) continue;
+        if (/^\d+$/.test(clean)) continue;
+        tokens.add(clean);
+      }
+      return Array.from(tokens);
+    }
+
+    function isBlockedPost(post) {
+      const { text } = parseContentAndLink(post.content);
+      const fullTextLower = `${post.title} ${text}`.toLowerCase();
+      const subjToken = post.subject ? `sub:${post.subject.toLowerCase()}` : "";
+      const authorFull = (post.author || "").toLowerCase();
+      const authorKey = getAuthorIdentifier(post.author);
+
+      for (const [token, score] of Object.entries(weights)) {
+        if (score <= -500) {
+          if (token.startsWith("author:")) {
+            const target = token.slice(7);
+            if (target && (target === authorKey || target === authorFull)) return true;
+          } else if (token.startsWith("sub:")) {
+            if (subjToken === token) return true;
+          } else if (fullTextLower.includes(token)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function isHotPost(post) {
+      const rec = post.recommend || 0;
+      const views = Math.max(post.views || 1, 1);
+      const recRatio = rec / views;
+      return rec >= 10 || (views >= 250 && rec >= 7 && recRatio >= 0.035);
+    }
+
+    function calcScore(post) {
+      const tokens = extractTokens(post);
+      let pref = 0;
+      tokens.forEach(t => { pref += (weights[t] || 0); });
+
+      const { text } = parseContentAndLink(post.content);
+      const fullTextLower = `${post.title} ${text}`.toLowerCase();
+      const tokenSet = new Set(tokens);
+      for (const [kw, score] of Object.entries(weights)) {
+        if (score >= 10 && !kw.startsWith("sub:") && !kw.startsWith("author:") && !tokenSet.has(kw) && fullTextLower.includes(kw)) {
+          pref += score;
         }
       }
 
-      if (now - lastTriggerTime < 25000 || wasRunning) return;
-      lastTriggerTime = now;
+      const rec = post.recommend || 0;
+      const views = Math.max(post.views || 1, 1);
+      const recRatio = rec / views;
 
-      const refreshBtn = document.getElementById("refreshBtn");
-      refreshBtn.disabled = true;
-      refreshBtn.innerText = "수집 중...";
+      const recBonus = Math.min(7, rec * 0.7);
+      const ratioBonus = rec >= 3 ? Math.min(3, recRatio * 50) : 0;
+      const hotBonus = isHotPost(post) ? 3.0 : 0;
 
-      setBootStart(now);
-      wasRunning = true;
-      updateProgressUI(isAuto ? "자동 갱신: 서버 부팅 중..." : "GitHub 서버 부팅 중...");
+      const baseScore = Math.max(1, pref * 1.5 + recBonus + ratioBonus + hotBonus + 4);
+      const ageHours = Math.max(0, (Date.now() - new Date(post.created_at).getTime()) / 3600000);
+      const timeDecay = Math.pow(1 + ageHours / 6, 0.85);
+      const finalScore = baseScore / timeDecay;
+
+      return Number(finalScore.toFixed(1));
+    }
+
+    async function blockAuthor(postId) {
+      const post = posts.find(p => p.id === postId);
+      if (!post || !post.author) return;
+
+      const key = getAuthorIdentifier(post.author);
+      if (!key) return;
+
+      if (!confirm(`작성자 [${post.author}]을(를) 차단할까요?\n앞으로 이 식별코드/닉네임의 글은 수집되지 않습니다.`)) {
+        return;
+      }
+
+      const token = `author:${key}`;
+      weights[token] = -999;
+
+      const targetIds = posts
+        .filter(p => {
+          const pKey = getAuthorIdentifier(p.author);
+          return pKey === key || (p.author || "").toLowerCase() === (post.author || "").toLowerCase();
+        })
+        .map(p => p.id);
+
+      posts = posts.filter(p => !targetIds.includes(p.id));
+      render();
+
+      await Promise.all([
+        db.from("user_weights").upsert(
+          { token, score: -999, updated_at: new Date().toISOString() },
+          { on_conflict: "token" }
+        ),
+        targetIds.length ? db.from("dc_posts").delete().in_("id", targetIds) : Promise.resolve()
+      ]);
+    }
+
+    async function deletePost(postId) {
+      posts = posts.filter(p => p.id !== postId);
+      render();
+      await db.from("dc_posts").delete().eq("id", postId);
+    }
+
+    function openKwModal() {
+      renderKwList();
+      document.getElementById("kwModal").classList.add("open");
+      setTimeout(() => document.getElementById("kwInput").focus(), 100);
+    }
+
+    function closeKwModal() {
+      document.getElementById("kwModal").classList.remove("open");
+    }
+
+    function renderKwList() {
+      const listEl = document.getElementById("kwList");
+      const entries = Object.entries(weights)
+        .filter(([, s]) => s !== 0)
+        .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+
+      if (!entries.length) {
+        listEl.innerHTML = "<p style='color:#64748b;font-size:12px;padding:12px 0;'>등록되거나 학습된 키워드/작성자가 없습니다.</p>";
+        return;
+      }
+
+      listEl.innerHTML = entries.map(([token, score]) => {
+        const cls = score <= -500 ? "ban" : (score > 0 ? "pos" : "neg");
+        const label = score <= -500 ? "🚫 차단됨" : `${score > 0 ? "+" : ""}${score}점`;
+        const safeToken = token.replace(/'/g, "\\'");
+        return `
+          <div class="kw-item">
+            <span>${token}</span>
+            <div>
+              <span class="kw-score ${cls}">${label}</span>
+              <button class="kw-del" onclick="removeKeyword('${safeToken}')">삭제</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function addKeyword(scoreVal) {
+      const input = document.getElementById("kwInput");
+      let kw = input.value.trim().toLowerCase();
+      if (!kw) return;
+      if (!kw.startsWith("sub:") && !kw.startsWith("author:")) {
+        kw = stripJosa(kw);
+      }
+      input.value = "";
+
+      weights[kw] = scoreVal;
+      renderKwList();
+      render();
+
+      await db.from("user_weights").upsert(
+        { token: kw, score: scoreVal, updated_at: new Date().toISOString() },
+        { on_conflict: "token" }
+      );
+    }
+
+    async function removeKeyword(token) {
+      delete weights[token];
+      renderKwList();
+      render();
+      await db.from("user_weights").delete().eq("token", token);
+    }
+
+    function stopProgressTimers() {
+      if (uiTickTimer) clearInterval(uiTickTimer);
+      if (ghPollTimer) clearInterval(ghPollTimer);
+      uiTickTimer = null;
+      ghPollTimer = null;
+    }
+
+    function saveCrawlState(state) {
+      if (!state) {
+        localStorage.removeItem(CRAWL_STATE_KEY);
+      } else {
+        localStorage.setItem(CRAWL_STATE_KEY, JSON.stringify(state));
+      }
+    }
+
+    function getCrawlState() {
+      try {
+        return JSON.parse(localStorage.getItem(CRAWL_STATE_KEY) || "null");
+      } catch {
+        return null;
+      }
+    }
+
+    function updateProgressBar(percent, stageText, etaText, isDone = false) {
+      const wrap = document.getElementById("progressWrap");
+      const stageEl = document.getElementById("progressStage");
+      const etaEl = document.getElementById("progressEta");
+      const fillEl = document.getElementById("progressFill");
+
+      wrap.classList.add("active");
+      stageEl.textContent = stageText;
+      etaEl.textContent = etaText;
+      fillEl.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+      fillEl.classList.toggle("done", isDone);
+    }
+
+    async function fetchLatestWorkflowRun(pat) {
+      const res = await fetch(
+        `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/runs?per_page=1&_=${Date.now()}`,
+        {
+          headers: {
+            "Accept": "application/vnd.github+json",
+            "Authorization": `Bearer ${pat}`
+          }
+        }
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      return (data.workflow_runs && data.workflow_runs[0]) || null;
+    }
+
+    function finishCrawlUI(actualSec, estTotalSec, msg = "✅ 수집 완료!") {
+      stopProgressTimers();
+      saveCrawlState(null);
+
+      if (actualSec && estTotalSec) {
+        const nextEst = Math.round(estTotalSec * 0.4 + actualSec * 0.6);
+        localStorage.setItem(AVG_CRAWL_SEC_KEY, String(Math.max(12, Math.min(60, nextEst))));
+      }
+
+      const btn = document.getElementById("crawlBtn");
+      updateProgressBar(100, msg, actualSec ? `100% · 총 ${actualSec}초 소요` : "100% · 완료", true);
+      isCrawling = false;
+      btn.disabled = false;
+      btn.textContent = "⚡ 수집";
+
+      if (hideBarTimer) clearTimeout(hideBarTimer);
+      hideBarTimer = setTimeout(() => {
+        document.getElementById("progressWrap").classList.remove("active");
+      }, 4500);
+    }
+
+    function startTrackingCrawl(pat, state) {
+      stopProgressTimers();
+      if (hideBarTimer) clearTimeout(hideBarTimer);
+
+      isCrawling = true;
+      const btn = document.getElementById("crawlBtn");
+      const statusTxt = document.getElementById("statusTxt");
+      btn.disabled = true;
+      btn.textContent = "수집중";
+      statusTxt.textContent = "수집 진행 중";
+
+      const { startTime, estTotalSec, prevRunId } = state;
+      let ghStatus = state.ghStatus || "queued";
+      let targetRunId = state.targetRunId || null;
+
+      const renderTick = () => {
+        const elapsedSec = (Date.now() - startTime) / 1000;
+        const remainSec = Math.max(1, Math.ceil(estTotalSec - elapsedSec));
+        const pct = Math.min(94, Math.round((elapsedSec / estTotalSec) * 92) + 5);
+
+        let stageLabel = "2/4 GitHub 서버 대기 중...";
+        if (ghStatus === "in_progress") {
+          stageLabel = pct < 55
+            ? "3/4 특갤 목록·개념글 수집 중..."
+            : "3/4 신규 본문 분석·필터링 중...";
+        }
+
+        const etaLabel = elapsedSec <= estTotalSec
+          ? `${pct}% · 약 ${remainSec}초 남음 (${Math.floor(elapsedSec)}초 경과)`
+          : `${pct}% · 마무리 중 (${Math.floor(elapsedSec)}초 경과)`;
+
+        updateProgressBar(pct, stageLabel, etaLabel, false);
+      };
+
+      renderTick();
+      uiTickTimer = setInterval(renderTick, 500);
+
+      const pollOnce = async () => {
+        const elapsedSec = (Date.now() - startTime) / 1000;
+        const run = await fetchLatestWorkflowRun(pat);
+
+        if (run) {
+          const runCreatedMs = new Date(run.created_at).getTime();
+          const isMatchedRun =
+            (targetRunId && run.id === targetRunId) ||
+            (prevRunId && run.id !== prevRunId) ||
+            (!prevRunId && runCreatedMs >= startTime - 15000);
+
+          if (isMatchedRun) {
+            targetRunId = run.id;
+            ghStatus = run.status;
+            saveCrawlState({ startTime, estTotalSec, prevRunId, targetRunId, ghStatus });
+
+            if (run.status === "completed") {
+              const actualSec = Math.max(8, Math.round(elapsedSec));
+              updateProgressBar(98, "4/4 DB 반영 및 화면 갱신 중...", "98% · 거의 완료", false);
+              await loadData();
+              finishCrawlUI(actualSec, estTotalSec, "✅ 수집 완료!");
+              return true;
+            }
+          }
+        }
+
+        if (elapsedSec > 75) {
+          await loadData();
+          finishCrawlUI(null, null, "✅ 피드 갱신 완료");
+          return true;
+        }
+        return false;
+      };
+
+      pollOnce();
+      ghPollTimer = setInterval(pollOnce, 2000);
+    }
+
+    async function resumeCrawlIfActive() {
+      const pat = localStorage.getItem(GH_PAT_KEY);
+      if (!pat) return false;
+
+      const saved = getCrawlState();
+      if (saved && Date.now() - saved.startTime < 90000) {
+        startTrackingCrawl(pat, saved);
+        return true;
+      }
+
+      const latest = await fetchLatestWorkflowRun(pat);
+      if (latest && (latest.status === "queued" || latest.status === "in_progress")) {
+        const startTime = new Date(latest.created_at).getTime();
+        const estTotalSec = Math.max(15, Math.min(60, Number(localStorage.getItem(AVG_CRAWL_SEC_KEY) || "25")));
+        const state = {
+          startTime,
+          estTotalSec,
+          prevRunId: null,
+          targetRunId: latest.id,
+          ghStatus: latest.status
+        };
+        saveCrawlState(state);
+        startTrackingCrawl(pat, state);
+        return true;
+      }
+
+      if (saved) saveCrawlState(null);
+      return false;
+    }
+
+    async function triggerCrawl() {
+      if (isCrawling) return;
+
+      let pat = localStorage.getItem(GH_PAT_KEY);
+      if (!pat) {
+        pat = prompt("GitHub 토큰(github_pat_...)을 한 번만 입력하세요.\n(이 기기 브라우저에만 안전하게 저장됩니다)");
+        if (!pat) return;
+        pat = pat.trim();
+        localStorage.setItem(GH_PAT_KEY, pat);
+      }
+
+      stopProgressTimers();
+      if (hideBarTimer) clearTimeout(hideBarTimer);
+
+      isCrawling = true;
+      const btn = document.getElementById("crawlBtn");
+      const statusTxt = document.getElementById("statusTxt");
+      btn.disabled = true;
+      btn.textContent = "수집중";
+      statusTxt.textContent = "수집 요청 중";
+
+      const estTotalSec = Math.max(15, Math.min(60, Number(localStorage.getItem(AVG_CRAWL_SEC_KEY) || "25")));
+      const startTime = Date.now();
+      updateProgressBar(5, "1/4 수집 작업 요청 중...", `5% · 예상 약 ${estTotalSec}초`);
 
       try {
-        const res = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
+        const latestBefore = await fetchLatestWorkflowRun(pat);
+        const prevRunId = latestBefore ? latestBefore.id : null;
+
+        const res = await fetch(`https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/dispatches`, {
           method: "POST",
           headers: {
             "Accept": "application/vnd.github+json",
-            "Authorization": `Bearer ${GITHUB_TOKEN}`,
+            "Authorization": `Bearer ${pat}`,
             "Content-Type": "application/json"
           },
           body: JSON.stringify({ ref: "main" })
         });
 
-        if (res.status !== 204) {
-          if (res.status === 401 || res.status === 403) {
-            localStorage.removeItem("dime_gh_token");
-            GITHUB_TOKEN = "";
-          }
-          setBootStart(0);
-          wasRunning = false;
-          document.getElementById("scraperBanner").classList.remove("show");
-          refreshBtn.disabled = false;
-          refreshBtn.innerText = "새로고침";
+        if (res.status === 401 || res.status === 403) {
+          localStorage.removeItem(GH_PAT_KEY);
+          throw new Error("토큰 권한 오류 (다시 눌러 새 토큰을 입력하세요)");
         }
-      } catch (e) {
-        setBootStart(0);
-        wasRunning = false;
-        document.getElementById("scraperBanner").classList.remove("show");
-        refreshBtn.disabled = false;
-        refreshBtn.innerText = "새로고침";
+        if (!res.ok) throw new Error(`GitHub 응답 오류 (${res.status})`);
+
+        const state = {
+          startTime,
+          estTotalSec,
+          prevRunId,
+          targetRunId: null,
+          ghStatus: "queued"
+        };
+        saveCrawlState(state);
+        startTrackingCrawl(pat, state);
+      } catch (err) {
+        stopProgressTimers();
+        saveCrawlState(null);
+        document.getElementById("progressWrap").classList.remove("active");
+        alert(err.message);
+        statusTxt.textContent = "수집 실패";
+        isCrawling = false;
+        btn.disabled = false;
+        btn.textContent = "⚡ 수집";
       }
     }
 
-    async function updateProgressUI(customBootMsg = "") {
-      const now = Date.now();
-      const banner = document.getElementById("scraperBanner");
-      const stepEl = document.getElementById("scraperStep");
-      const timerEl = document.getElementById("scraperTimer");
-      const fillEl = document.getElementById("scraperFill");
-      const refreshBtn = document.getElementById("refreshBtn");
-
-      const updatedMs = latestStatus.updated_at ? new Date(latestStatus.updated_at).getTime() : 0;
-      const isStale = latestStatus.status === "running" && (now - updatedMs > 180000);
-      const maxBootWindow = (EXPECTED_TOTAL_SEC + 25) * 1000;
-      const isBooting = localBootStart > 0 && (now - localBootStart < maxBootWindow) && latestStatus.status !== "running";
-      const isRunning = (!isStale && latestStatus.status === "running") || isBooting;
-
-      if (isRunning) {
-        wasRunning = true;
-        banner.classList.add("show");
-        refreshBtn.disabled = true;
-        refreshBtn.innerText = "수집 중...";
-
-        let startMs = localBootStart || now;
-        if (latestStatus.status === "running" && latestStatus.started_at) {
-          const pyStartMs = new Date(latestStatus.started_at).getTime();
-          startMs = localBootStart > 0 ? Math.min(localBootStart, pyStartMs - 10000) : (pyStartMs - 10000);
-        }
-
-        const elapsed = Math.max(1, Math.floor((now - startMs) / 1000));
-        const remain = Math.max(0, EXPECTED_TOTAL_SEC - elapsed);
-        const timePercent = Math.min(92, Math.floor((elapsed / EXPECTED_TOTAL_SEC) * 90) + 8);
-        const targetPercent = latestStatus.status === "running"
-          ? Math.max(timePercent, latestStatus.progress || 20)
-          : timePercent;
-
-        if (latestStatus.status === "running") {
-          stepEl.innerText = latestStatus.step_message || "새 글 고속 수집 중...";
-        } else {
-          stepEl.innerText = customBootMsg || (elapsed < 10 ? "GitHub 서버 부팅 중..." : "카페 접속 및 새 글 확인 중...");
-        }
-
-        fillEl.style.width = `${targetPercent}%`;
-        timerEl.innerText = remain > 0
-          ? `경과 ${formatSec(elapsed)} · 약 ${formatSec(remain)} 남음`
-          : `경과 ${formatSec(elapsed)} · 마무리 중...`;
-
-      } else if (wasRunning && latestStatus.status === "idle") {
-        wasRunning = false;
-        setBootStart(0);
-        setLastFinished(now);
-        stepEl.innerText = "✅ 새 글 반영 완료!";
-        timerEl.innerText = autoLoopEnabled ? "25초 후 다음 갱신" : "업데이트됨";
-        fillEl.style.width = "100%";
-
-        refreshBtn.disabled = false;
-        refreshBtn.innerText = "새로고침";
-
-        // 자동 갱신 시 현재 읽던 스크롤 위치 유지하며 반영
-        await loadDataOnly(true);
-        setTimeout(() => {
-          if (!wasRunning) banner.classList.remove("show");
-        }, 2500);
-
-      } else if (!isRunning) {
-        if (localBootStart > 0 && now - localBootStart >= maxBootWindow) {
-          setBootStart(0);
-          wasRunning = false;
-          banner.classList.remove("show");
-          refreshBtn.disabled = false;
-          refreshBtn.innerText = "새로고침";
-        }
-        if (autoLoopEnabled && document.visibilityState === "visible") {
-          if (lastFinishedTime > 0 && (now - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
-            triggerScrape(true);
-          }
-        }
+    function markRead(postId) {
+      if (!readSet.has(postId)) {
+        readSet.add(postId);
+        const arr = Array.from(readSet).slice(-1000);
+        readSet = new Set(arr);
+        localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(arr));
+        render();
       }
     }
 
-    setInterval(async () => {
-      pollCounter++;
-      if (pollCounter % 2 === 1) {
-        try {
-          const { data } = await db.from("scraper_status").select("*").eq("id", 1).single();
-          if (data) latestStatus = data;
-        } catch (e) {}
-      }
-      await updateProgressUI();
-    }, 1000);
-
-    function onResumePage() {
-      if (document.visibilityState === "visible") {
-        updateProgressUI();
-        loadDataOnly(true);
-        if (autoLoopEnabled && !wasRunning && (Date.now() - lastFinishedTime >= AUTO_REPEAT_GAP_MS)) {
-          triggerScrape(true);
-        }
-      }
+    function toggleUnread(el) {
+      onlyUnread = !onlyUnread;
+      el.classList.toggle("active", onlyUnread);
+      render();
     }
-    document.addEventListener("visibilitychange", onResumePage);
-    window.addEventListener("pageshow", onResumePage);
 
-    async function loadDataOnly(preserveScroll = false) {
+    function toggleLiked(el) {
+      onlyLiked = !onlyLiked;
+      el.classList.toggle("active", onlyLiked);
+      render();
+    }
+
+    function toggleRecent6h(el) {
+      onlyRecent6h = !onlyRecent6h;
+      el.classList.toggle("active", onlyRecent6h);
+      render();
+    }
+
+    async function loadData() {
+      const btn = document.getElementById("refreshBtn");
+      const statusTxt = document.getElementById("statusTxt");
+      const feed = document.getElementById("feed");
+
+      btn.disabled = true;
+      btn.textContent = "로딩중...";
+      if (!isCrawling) statusTxt.textContent = "DB 조회 중";
+
       try {
-        const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
         const [postRes, weightRes] = await Promise.all([
-          db.from("cafe_posts").select("*").gte("created_at", threeDaysAgo).order("created_at", { ascending: false }).limit(150),
-          db.from("cafe_weights").select("*")
+          db.from("dc_posts").select("*").eq("gallery_id", "thesingularity").order("post_no", { ascending: false }).limit(250),
+          db.from("user_weights").select("*")
         ]);
+
         if (postRes.error) throw postRes.error;
         if (weightRes.error) throw weightRes.error;
 
         posts = postRes.data || [];
         weights = {};
-        (weightRes.data || []).forEach(w => { weights[w.keyword] = w.weight; });
-        render(preserveScroll);
+        (weightRes.data || []).forEach(r => { weights[r.token] = r.score; });
+
+        lastLoadedAt = Date.now();
+        const now = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        statusTxt.textContent = `${posts.length}건 (${now})`;
+        render();
       } catch (err) {
-        document.getElementById("feed").innerHTML =
-          `<p style="color:#f87171; padding:20px;">에러 발생:<br>${err.message || JSON.stringify(err)}</p>`;
+        statusTxt.textContent = "오류 발생";
+        feed.innerHTML = `<p style="color:#f87171;padding:16px;">연결 오류: ${err.message || JSON.stringify(err)}</p>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "새로고침";
       }
     }
 
-    async function manualRefresh() {
-      await loadDataOnly(false);
-      triggerScrape(false);
-    }
+    async function vote(postId, value) {
+      const post = posts.find(p => p.id === postId);
+      if (!post) return;
 
-    async function init() {
-      updateAutoBtnUI();
-      if (wasRunning) updateProgressUI();
-      document.getElementById("feed").innerHTML = "로딩 중...";
-      await loadDataOnly(false);
-      triggerScrape(false);
-    }
+      const nextVal = post.feedback === value ? 0 : value;
+      const delta = nextVal - post.feedback;
+      post.feedback = nextVal;
 
-    function calcScore(post) {
-      // 작성자 차단(-100 이하)이 걸린 경우 무조건 숨김 처리되도록 즉시 반환
-      const authorKey = post.author ? `작성자:${post.author}` : "";
-      if (authorKey && (weights[authorKey] || 0) <= -10) {
-        return weights[authorKey];
-      }
-      const kwScore = (post.keywords || []).reduce((sum, kw) => sum + (weights[kw] || 0), 0);
-      return kwScore + (post.bonus_score || 0);
-    }
-
-    function setSort(mode) {
-      sortMode = mode;
-      document.getElementById("sortScore").classList.toggle("active", mode === "score");
-      document.getElementById("sortTime").classList.toggle("active", mode === "time");
-      render(false);
-    }
-
-    function toggleUnreadOnly() {
-      unreadOnly = !unreadOnly;
-      document.getElementById("toggleUnread").classList.toggle("active", unreadOnly);
-      render(false);
-    }
-
-    // 글 클릭 시 전체 재렌더링하지 않아 화면 위치가 전혀 밀리지 않음
-    async function markRead(articleId) {
-      const target = posts.find(p => p.article_id === articleId);
-      if (target && !target.is_read) {
-        target.is_read = true;
-        const cardEl = document.querySelector(`.card[data-id="${articleId}"]`);
-        if (cardEl) {
-          if (unreadOnly) cardEl.remove();
-          else cardEl.classList.add("read");
-        }
-        await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
-      }
-    }
-
-    async function markAllRead() {
-      const unreadIds = posts.filter(p => !p.is_read).map(p => p.article_id);
-      if (unreadIds.length === 0) return;
-      posts.forEach(p => { p.is_read = true; });
-      render(true);
-      await db.from("cafe_posts").update({ is_read: true }).in("article_id", unreadIds);
-    }
-
-    // 이용자 원클릭 즉시 차단
-    async function blockAuthor(author) {
-      if (!author || author === "익명") return;
-      if (!confirm(`'${author}' 님의 글을 피드에서 앞으로 모두 숨길까요?`)) return;
-
-      const kw = `작성자:${author}`;
-      weights[kw] = -100;
-      render(true);
-      await db.from("cafe_weights").upsert({ keyword: kw, weight: -100 });
-    }
-
-    async function vote(articleId, delta) {
-      const target = posts.find(p => p.article_id === articleId);
-      if (!target) return;
-
-      const prevVote = votedMap[articleId];
-      const newVote = delta > 0 ? "like" : "dislike";
-      let effectiveDelta = delta;
-
-      if (prevVote === newVote) {
-        delete votedMap[articleId];
-        effectiveDelta = -delta;
-      } else if (prevVote) {
-        votedMap[articleId] = newVote;
-        effectiveDelta = delta * 2;
-      } else {
-        votedMap[articleId] = newVote;
-      }
-
-      localStorage.setItem("dime_voted_map", JSON.stringify(votedMap));
-
-      const updates = (target.keywords || []).map(kw => {
-        const nextW = (weights[kw] || 0) + effectiveDelta;
-        weights[kw] = nextW;
-        return { keyword: kw, weight: nextW };
+      const tokens = extractTokens(post);
+      const upserts = tokens.map(t => {
+        const cur = weights[t] || 0;
+        const nextScore = cur <= -500 ? cur : Math.max(-15, Math.min(15, cur + delta));
+        weights[t] = nextScore;
+        return { token: t, score: nextScore, updated_at: new Date().toISOString() };
       });
 
-      target.is_read = true;
-      // 추천/비추천 시에도 현재 보던 스크롤 위치 유지
-      render(true);
+      render();
+      await Promise.all([
+        db.from("dc_posts").update({ feedback: nextVal }).eq("id", postId),
+        db.from("user_weights").upsert(upserts, { on_conflict: "token" })
+      ]);
+    }
 
-      if (updates.length > 0) {
-        await db.from("cafe_weights").upsert(updates);
+    function setSort(mode, el) {
+      currentSort = mode;
+      document.querySelectorAll("[data-sort]").forEach(b => b.classList.remove("active"));
+      el.classList.add("active");
+      render();
+    }
+
+    function render() {
+      const feed = document.getElementById("feed");
+      const nowMs = Date.now();
+      let list = posts.filter(p => !isBlockedPost(p));
+
+      if (onlyLiked) {
+        list = list.filter(p => p.feedback === 1);
       }
-      await db.from("cafe_posts").update({ is_read: true }).eq("article_id", articleId);
-    }
-
-    function openKwModal() {
-      document.getElementById("kwModal").classList.add("open");
-      renderKwList();
-    }
-
-    function closeKwModal() {
-      document.getElementById("kwModal").classList.remove("open");
-      render(true);
-    }
-
-    async function saveCustomKeyword(kwArg, weightArg) {
-      const kw = (kwArg || document.getElementById("newKwInput").value).trim();
-      const w = weightArg !== undefined ? weightArg : parseInt(document.getElementById("newKwWeight").value, 10);
-      if (!kw || isNaN(w)) return;
-
-      weights[kw] = w;
-      if (!kwArg) document.getElementById("newKwInput").value = "";
-      renderKwList();
-      await db.from("cafe_weights").upsert({ keyword: kw, weight: w });
-    }
-
-    function renderKwList() {
-      const entries = Object.entries(weights).filter(([_, w]) => w !== 0).sort((a, b) => b[1] - a[1]);
-      const listEl = document.getElementById("kwList");
-      if (entries.length === 0) {
-        listEl.innerHTML = "<p style='color:#9ca3af; font-size:12px; text-align:center; padding:20px;'>등록된 가중치·차단 목록이 없습니다.</p>";
-        return;
+      if (onlyUnread) {
+        list = list.filter(p => !readSet.has(p.id));
       }
-      listEl.innerHTML = entries.map(([k, w]) => `
-        <div class="kw-item">
-          <span>#${k} <strong style="color:${w > 0 ? '#34d399' : '#f87171'}">(${w <= -100 ? '차단됨' : (w > 0 ? '+' + w : w)})</strong></span>
-          <div class="kw-btns">
-            <button onclick="saveCustomKeyword('${k}', ${w + 5})">+5</button>
-            <button onclick="saveCustomKeyword('${k}', ${w - 5})">-5</button>
-            <button onclick="saveCustomKeyword('${k}', 0)">초기화</button>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    // 현재 화면 상단에 보이는 기준 카드 위치를 기억해 재렌더링 후에도 그대로 고정
-    function captureScrollAnchor() {
-      if (window.scrollY < 40) return null;
-      const headerHeight = document.getElementById("mainHeader")?.offsetHeight || 90;
-      const cards = document.querySelectorAll("#feed .card[data-id]");
-      for (const card of cards) {
-        const rect = card.getBoundingClientRect();
-        if (rect.bottom > headerHeight) {
-          return { id: card.getAttribute("data-id"), top: rect.top };
-        }
-      }
-      return null;
-    }
-
-    function restoreScrollAnchor(anchor) {
-      if (!anchor) return;
-      const targetCard = document.querySelector(`#feed .card[data-id="${anchor.id}"]`);
-      if (targetCard) {
-        const newTop = targetCard.getBoundingClientRect().top;
-        const diff = newTop - anchor.top;
-        if (Math.abs(diff) > 1) {
-          window.scrollBy(0, diff);
-        }
-      }
-    }
-
-    function render(preserveScroll = false) {
-      const anchor = preserveScroll ? captureScrollAnchor() : null;
-
-      let list = posts.map(p => ({ ...p, score: calcScore(p) }));
-      list = list.filter(p => p.score > -10);
-      if (unreadOnly) list = list.filter(p => !p.is_read);
-
-      if (sortMode === "score") {
-        list.sort((a, b) => b.score - a.score || new Date(b.created_at) - new Date(a.created_at));
+      if (onlyRecent6h) {
+        list = list.filter(p => (nowMs - new Date(p.created_at).getTime()) <= 6 * 3600000);
       }
 
-      document.getElementById("pageTitle").innerText = `디메 피드 (${list.length})`;
+      list = list.map(p => ({ ...p, _score: calcScore(p), _hot: isHotPost(p) }));
 
-      const feedEl = document.getElementById("feed");
-      if (list.length === 0) {
-        feedEl.innerHTML = "<p style='text-align:center;color:#9ca3af;margin-top:40px;'>표시할 글이 없습니다.</p>";
+      if (currentSort === "smart") {
+        list.sort((a, b) => b._score - a._score);
+      } else {
+        list.sort((a, b) => (Number(b.post_no) || 0) - (Number(a.post_no) || 0));
+      }
+
+      if (!list.length) {
+        feed.innerHTML = "<p style='color:#94a3b8;padding:20px;'>조건에 맞는 글이 없습니다.</p>";
         return;
       }
 
-      feedEl.innerHTML = list.map(p => {
-        const myVote = votedMap[p.article_id];
-        const safeAuthor = (p.author || "익명").replace(/'/g, "\\'");
-        const canBlock = p.author && p.author !== "익명";
+      feed.innerHTML = list.map(p => {
+        const isRead = readSet.has(p.id);
+        const { text, extLink } = parseContentAndLink(p.content);
+        const safeSnippet = text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const safeAuthor = (p.author || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        let linkDomain = "";
+        if (extLink) {
+          try { linkDomain = new URL(extLink).hostname.replace(/^www\./, ""); } catch {}
+        }
+
         return `
-        <div class="card ${p.is_read ? 'read' : ''}" data-id="${p.article_id}">
-          <div class="meta">
-            <div class="meta-left">
-              <span class="score ${p.score < 0 ? 'neg' : ''}">
-                점수: ${p.score}점 ${p.bonus_score > 0 ? `<span style="color:#fb923c;">(🔥+${p.bonus_score})</span>` : ''} · 
-                <span style="color:#fbbf24;">👤 ${p.author || '익명'}</span>
-              </span>
+          <article class="card ${p._hot ? 'hot' : ''} ${p.feedback === 1 ? 'liked' : ''} ${p.feedback === -1 ? 'disliked' : ''} ${isRead ? 'read' : ''}">
+            <div class="meta">
+              <span class="badge">${p.gallery_name}</span>
+              ${p._hot ? `<span class="hot-badge">🔥 인기</span>` : ""}
+              ${p.subject ? `<span>[${p.subject}]</span>` : ""}
+              ${safeAuthor ? `<span class="author-tag">${safeAuthor}</span>` : ""}
+              <span>${new Date(p.created_at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
+              ${isRead ? `<span class="read-badge">읽음</span>` : ""}
+              <span class="score-tag">취향 ${p._score}</span>
             </div>
-            <div class="meta-right">
-              ${canBlock ? `<button class="btn-block-user" onclick="blockAuthor('${safeAuthor}')">🚫 차단</button>` : ''}
-              <span>${new Date(p.created_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute:'2-digit'})}</span>
+            <a class="title" href="${p.url}" target="_blank" rel="noopener" onclick="markRead('${p.id}')">${p.title}</a>
+            ${safeSnippet ? `<p class="snippet">${safeSnippet}</p>` : ""}
+            ${extLink ? `<a class="ext-link" href="${extLink}" target="_blank" rel="noopener" onclick="markRead('${p.id}')">🔗 원문 링크 (${linkDomain || '열기'})</a>` : ""}
+            <div class="actions">
+              <span class="stats">추천 ${p.recommend} · 조회 ${p.views}</span>
+              <div class="btns">
+                <button class="fb-btn ${p.feedback === 1 ? 'on-like' : ''}" onclick="vote('${p.id}', 1)">👍 좋음</button>
+                <button class="fb-btn ${p.feedback === -1 ? 'on-dislike' : ''}" onclick="vote('${p.id}', -1)">👎 싫음</button>
+                ${safeAuthor ? `<button class="fb-btn ban-author" onclick="blockAuthor('${p.id}')" title="이 작성자 영구 차단">🚫 차단</button>` : ""}
+                <button class="fb-btn" onclick="deletePost('${p.id}')" title="이 글만 숨기기">🗑️</button>
+              </div>
             </div>
-          </div>
-          <a class="title" href="${p.url}" target="_blank" onclick="markRead('${p.article_id}')">${p.title}</a>
-          ${p.preview && p.preview.trim() !== p.title.trim() ? `<div class="preview">${p.preview}</div>` : ''}
-          <div class="actions">
-            <button class="btn-like ${myVote === 'like' ? 'voted-like' : ''}" onclick="vote('${p.article_id}', 1)">
-              ${myVote === 'like' ? '👍 좋아요 (취소)' : '👍 좋아요 (+1)'}
-            </button>
-            <button class="btn-dislike ${myVote === 'dislike' ? 'voted-dislike' : ''}" onclick="vote('${p.article_id}', -1)">
-              ${myVote === 'dislike' ? '👎 싫어요 (취소)' : '👎 싫어요 (-1)'}
-            </button>
-          </div>
-        </div>
-      `}).join('');
+          </article>
+        `;
+      }).join("");
+    }
 
-      if (anchor) {
-        restoreScrollAnchor(anchor);
+    const AUTO_CRAWL_INTERVAL_MS = 10 * 60 * 1000;
+    const LAST_AUTO_CRAWL_KEY = "dc_feed_last_auto_crawl";
+
+    function maybeAutoCrawlOnOpen() {
+      if (isCrawling || !localStorage.getItem(GH_PAT_KEY)) return;
+      const last = Number(localStorage.getItem(LAST_AUTO_CRAWL_KEY) || "0");
+      if (Date.now() - last >= AUTO_CRAWL_INTERVAL_MS) {
+        localStorage.setItem(LAST_AUTO_CRAWL_KEY, String(Date.now()));
+        triggerCrawl();
       }
     }
 
-    init();
+    async function refreshOnReturn() {
+      if (document.visibilityState === "visible") {
+        const resumed = await resumeCrawlIfActive();
+        if (!resumed && !isCrawling) {
+          if (Date.now() - lastLoadedAt > 15000) {
+            await loadData();
+          }
+          maybeAutoCrawlOnOpen();
+        }
+      }
+    }
+
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    window.addEventListener("pageshow", async () => {
+      const resumed = await resumeCrawlIfActive();
+      if (!resumed && !isCrawling) {
+        await loadData();
+        maybeAutoCrawlOnOpen();
+      }
+    });
+
+    setInterval(() => {
+      if (document.visibilityState === "visible" && !isCrawling) {
+        loadData();
+      }
+    }, 3 * 60 * 1000);
+
+    (async () => {
+      await loadData();
+      const resumed = await resumeCrawlIfActive();
+      if (!resumed) {
+        maybeAutoCrawlOnOpen();
+      }
+    })();
   </script>
 </body>
 </html>
