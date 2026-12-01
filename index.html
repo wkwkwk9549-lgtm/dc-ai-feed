@@ -361,10 +361,6 @@
       const timeDecay = Math.pow(1 + ageHours / 6, 0.85);
       let finalScore = baseScore / timeDecay;
 
-      if (readSet.has(post.id)) {
-        finalScore *= 0.6;
-      }
-
       return Number(finalScore.toFixed(1));
     }
 
