@@ -18,7 +18,7 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 KST = timezone(timedelta(hours=9))
-HOT_RECOMMEND_THRESHOLD = 15
+HOT_RECOMMEND_THRESHOLD = 10
 
 GALLERIES = [
     {"id": "thesingularity", "name": "특갤"},
@@ -338,31 +338,38 @@ def fetch_gallery(gal_id: str, gal_name: str, blocked_rules: tuple, pages=(1, 2)
 
 
 def send_hot_alerts(hot_posts: list):
-    if not hot_posts or (not DISCORD_WEBHOOK_URL and not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)):
+    if not hot_posts:
+        print("텔레그램 알림 대상 없음 (기준 추천수 미달)")
+        return
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("텔레그램 환경변수(TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) 미설정으로 알림 건너뜀")
         return
 
-    lines = ["🔥 **[특갤 핵심 정보글 알림]**"]
+    t_lines = ["🔥 <b>[특갤 핵심 정보글 알림]</b>"]
     for p in hot_posts[:5]:
-        tag = "🚀 승격" if p.pop("_promoted", False) else "🆕 신규"
-        lines.append(f"- [{tag}] [{p['title']}]({p['url']}) (추천 {p['recommend']} / 조회 {p['views']})")
-    msg = "\n".join(lines)
+        tag = "🚀 승격" if p.get("_promoted") else "🆕 신규"
+        safe_title = html.escape(p["title"])
+        safe_url = html.escape(p["url"], quote=True)
+        t_lines.append(f'- [{tag}] <a href="{safe_url}">{safe_title}</a> (추천 {p["recommend"]} / 조회 {p["views"]})')
 
-    if DISCORD_WEBHOOK_URL:
-        try:
-            session.post(DISCORD_WEBHOOK_URL, json={"content": msg}, timeout=6)
-        except Exception as e:
-            print(f"디스코드 알림 실패: {e}")
-
-    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
-        try:
-            tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-            session.post(
-                tg_url,
-                json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown"},
-                timeout=6,
-            )
-        except Exception as e:
-            print(f"텔레그램 알림 실패: {e}")
+    try:
+        tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+        resp = session.post(
+            tg_url,
+            json={
+                "chat_id": TELEGRAM_CHAT_ID,
+                "text": "\n".join(t_lines),
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=6,
+        )
+        if resp.ok:
+            print(f"텔레그램 알림 {len(hot_posts[:5])}건 발송 완료")
+        else:
+            print(f"텔레그램 응답 오류 ({resp.status_code}): {resp.text}")
+    except Exception as e:
+        print(f"텔레그램 알림 실패: {e}")
 
 
 def cleanup_old_data():
