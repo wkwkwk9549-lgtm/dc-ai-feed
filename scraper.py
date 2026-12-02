@@ -88,7 +88,6 @@ def is_trash_meta(
     t_clean = title.strip()
     t_lower = t_clean.lower()
 
-    # 0. 사용자 차단 작성자(식별코드 또는 닉네임) / 말머리 / 키워드 원천 차단
     if author_key and author_key.lower() in blocked_authors:
         return True
     if author_display and author_display.lower() in blocked_authors:
@@ -189,7 +188,6 @@ def fetch_post_content(
             tag.decompose()
         text = re.sub(r"\s+", " ", body_el.get_text(" ", strip=True))
 
-        # 본문 내 차단 키워드 포함 시 제외
         if any(kw in text.lower() for kw in blocked_keywords):
             return None
 
@@ -258,7 +256,6 @@ def fetch_gallery_page(
         ip = (writer_el.get("data-ip") or "").strip() if writer_el else ""
         is_fluid = bool(ip)
 
-        # 식별코드(uid)가 있으면 닉네임(uid), 없으면 닉네임(ip) 형태로 저장
         if uid:
             author_display = f"{nick}({uid})"
             author_key = uid
@@ -348,17 +345,33 @@ def send_hot_alerts(hot_posts: list):
             print(f"텔레그램 알림 실패: {e}")
 
 
-def cleanup_old_posts():
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    res = (
+def cleanup_old_data():
+    now_utc = datetime.now(timezone.utc)
+
+    # 1. 1일 경과 미평가 게시글 정리
+    post_cutoff = (now_utc - timedelta(days=1)).isoformat()
+    res_posts = (
         supabase.table("dc_posts")
         .delete()
         .eq("feedback", 0)
-        .lt("created_at", cutoff)
+        .lt("created_at", post_cutoff)
         .execute()
     )
-    deleted_cnt = len(res.data) if res.data else 0
-    print(f"1일 경과 미평가 글 {deleted_cnt}건 자동 정리 완료")
+    deleted_posts = len(res_posts.data) if res_posts.data else 0
+
+    # 2. 30일 이상 미갱신된 자투리 학습 토큰(-2 ~ +2점) 정리 (수동 등록/차단 규칙은 보존)
+    token_cutoff = (now_utc - timedelta(days=30)).isoformat()
+    res_tokens = (
+        supabase.table("user_weights")
+        .delete()
+        .gte("score", -2)
+        .lte("score", 2)
+        .lt("updated_at", token_cutoff)
+        .execute()
+    )
+    deleted_tokens = len(res_tokens.data) if res_tokens.data else 0
+
+    print(f"자동 정리 완료: 만료 글 {deleted_posts}건, 자투리 토큰 {deleted_tokens}건 삭제")
 
 
 def main():
@@ -434,7 +447,7 @@ def main():
         send_hot_alerts(new_hot_posts)
         print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {len(to_fetch)}건, 필터 제외: {len(deleted_during_fetch)}건)")
 
-    cleanup_old_posts()
+    cleanup_old_data()
 
 
 if __name__ == "__main__":
