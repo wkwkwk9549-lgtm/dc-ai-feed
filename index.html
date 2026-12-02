@@ -57,13 +57,29 @@
       background: linear-gradient(90deg, #16a34a, #4ade80);
     }
 
-    .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+    .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
     .tabs::-webkit-scrollbar { display: none; }
     .tab {
       background: #1e293b; color: #94a3b8; border: none;
       padding: 6px 11px; border-radius: 999px; font-size: 12px; white-space: nowrap; cursor: pointer;
     }
     .tab.active { background: #3b82f6; color: #fff; font-weight: 600; }
+
+    /* 검색 바 */
+    .search-row {
+      display: flex; align-items: center; gap: 6px; margin-top: 2px;
+    }
+    .search-input {
+      flex: 1; background: #1e293b; border: 1px solid #334155; color: #f8fafc;
+      padding: 6px 10px; border-radius: 8px; font-size: 12px; outline: none;
+    }
+    .search-input:focus { border-color: #3b82f6; }
+    .search-clear {
+      display: none; background: #334155; color: #cbd5e1; border: none;
+      padding: 6px 9px; border-radius: 8px; font-size: 11px; cursor: pointer;
+    }
+    .search-clear.visible { display: inline-block; }
+
     .feed { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
     .card {
       background: #1e293b; border-radius: 12px; padding: 12px 14px;
@@ -188,6 +204,17 @@
       <button class="tab" id="unreadToggle" onclick="toggleUnread(this)">👀 안 읽음</button>
       <button class="tab" onclick="openKwModal()">⚙️ 키워드</button>
     </div>
+
+    <div class="search-row">
+      <input
+        type="search"
+        class="search-input"
+        id="searchInput"
+        placeholder="🔍 제목 · 본문 · 작성자 검색..."
+        oninput="onSearchInput(this.value)"
+      />
+      <button class="search-clear" id="searchClearBtn" onclick="clearSearch()">✕</button>
+    </div>
   </header>
 
   <main class="feed" id="feed">불러오는 중...</main>
@@ -233,6 +260,7 @@
     let onlyUnread = false;
     let onlyLiked = false;
     let onlyRecent6h = false;
+    let searchQuery = "";
     let isCrawling = false;
     let lastLoadedAt = 0;
 
@@ -272,11 +300,9 @@
       return { text: rawContent, extLink: "" };
     }
 
-    // "닉네임(식별코드)"에서 식별코드 또는 전체 문자열 추출
     function getAuthorIdentifier(authorStr) {
       if (!authorStr) return "";
       const m = authorStr.match(/\(([^)]+)\)$/);
-      // 유동 IP(숫자.숫자 형태)면 "닉네임(IP)" 전체를 식별자로, 고정닉 uid면 uid만 식별자로 사용
       if (m && !/^\d+\.\d+$/.test(m[1])) {
         return m[1].toLowerCase();
       }
@@ -362,6 +388,19 @@
       const finalScore = baseScore / timeDecay;
 
       return Number(finalScore.toFixed(1));
+    }
+
+    function onSearchInput(val) {
+      searchQuery = val.trim().toLowerCase();
+      const clearBtn = document.getElementById("searchClearBtn");
+      clearBtn.classList.toggle("visible", searchQuery.length > 0);
+      render();
+    }
+
+    function clearSearch() {
+      const input = document.getElementById("searchInput");
+      input.value = "";
+      onSearchInput("");
     }
 
     async function blockAuthor(postId) {
@@ -719,6 +758,16 @@
       }
     }
 
+    function syncReadStorageWithPosts(currentPosts) {
+      if (!currentPosts.length) return;
+      const validIds = new Set(currentPosts.map(p => p.id));
+      const pruned = Array.from(readSet).filter(id => validIds.has(id));
+      if (pruned.length !== readSet.size) {
+        readSet = new Set(pruned);
+        localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(pruned));
+      }
+    }
+
     function toggleUnread(el) {
       onlyUnread = !onlyUnread;
       el.classList.toggle("active", onlyUnread);
@@ -756,6 +805,8 @@
         if (weightRes.error) throw weightRes.error;
 
         posts = postRes.data || [];
+        syncReadStorageWithPosts(posts);
+
         weights = {};
         (weightRes.data || []).forEach(r => { weights[r.token] = r.score; });
 
@@ -815,6 +866,13 @@
       }
       if (onlyRecent6h) {
         list = list.filter(p => (nowMs - new Date(p.created_at).getTime()) <= 6 * 3600000);
+      }
+      if (searchQuery) {
+        list = list.filter(p => {
+          const { text } = parseContentAndLink(p.content);
+          const hay = `${p.title} ${text} ${p.author || ""} ${p.subject || ""}`.toLowerCase();
+          return hay.includes(searchQuery);
+        });
       }
 
       list = list.map(p => ({ ...p, _score: calcScore(p), _hot: isHotPost(p) }));
