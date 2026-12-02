@@ -5,6 +5,10 @@ on:
     - cron: "0 23,0-16 * * *" # 한국시간(KST) 오전 8시 ~ 새벽 1시 매시 정각 실행
   workflow_dispatch:
 
+concurrency:
+  group: dc-ai-feed-crawl
+  cancel-in-progress: false # 이미 실행 중이면 강제 취소하지 않고 끝날 때까지 대기
+
 jobs:
   scrape:
     runs-on: ubuntu-latest
