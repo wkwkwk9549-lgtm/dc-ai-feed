@@ -1,5 +1,6 @@
 import os
 import re
+import html
 import time
 import random
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -158,6 +159,24 @@ def extract_first_external_link(body_el) -> str:
     return ""
 
 
+def clean_body_text(body_el) -> str:
+    """줄바꿈(<br>, <p>, <div>, <li>)을 보존하고 HTML 엔티티를 복원하여 깔끔한 텍스트 추출"""
+    for tag in body_el.select("script, style, .og-div"):
+        tag.decompose()
+
+    for br in body_el.find_all("br"):
+        br.replace_with("\n")
+
+    for block in body_el.find_all(["p", "div", "li", "blockquote", "tr"]):
+        block.append("\n")
+
+    raw_text = html.unescape(body_el.get_text())
+    lines = [re.sub(r"[ \t\xa0]+", " ", line).strip() for line in raw_text.splitlines()]
+    joined = "\n".join(lines)
+    # 3줄 이상 연속 빈 줄을 2줄(문단 구분)로 정리
+    return re.sub(r"\n{3,}", "\n\n", joined).strip()
+
+
 def fetch_post_content(
     gal_id: str,
     post_no: int,
@@ -184,10 +203,7 @@ def fetch_post_content(
 
         ext_link = extract_first_external_link(body_el)
         has_media_or_link = bool(body_el.select("img")) or bool(ext_link)
-
-        for tag in body_el.select("script, style, .og-div"):
-            tag.decompose()
-        text = re.sub(r"\s+", " ", body_el.get_text(" ", strip=True))
+        text = clean_body_text(body_el)
 
         if any(kw in text.lower() for kw in blocked_keywords):
             return None
@@ -197,7 +213,7 @@ def fetch_post_content(
             or any(s in subject for s in GOOD_SUBJECTS)
             or any(k in title.lower() for k in AI_KEYWORDS)
         )
-        if len(text) < 50 and not has_media_or_link and not is_quality_topic:
+        if len(text.replace("\n", "")) < 50 and not has_media_or_link and not is_quality_topic:
             return None
 
         if ext_link:
@@ -236,7 +252,7 @@ def fetch_gallery_page(
 
         post_no = int(num_text)
         subject_el = row.select_one("td.gall_subject")
-        subject = subject_el.get_text(strip=True) if subject_el else ""
+        subject = html.unescape(subject_el.get_text(strip=True)) if subject_el else ""
 
         title_el = row.select_one("td.gall_tit a")
         if not title_el:
@@ -249,10 +265,10 @@ def fetch_gallery_page(
             comments = int(c_txt) if c_txt.isdigit() else 0
             reply_box.decompose()
 
-        title = re.sub(r"\s+", " ", title_el.get_text(strip=True))
+        title = html.unescape(re.sub(r"\s+", " ", title_el.get_text(strip=True)))
 
         writer_el = row.select_one("td.gall_writer")
-        nick = (writer_el.get("data-nick") or "").strip() if writer_el else ""
+        nick = html.unescape((writer_el.get("data-nick") or "").strip()) if writer_el else ""
         uid = (writer_el.get("data-uid") or "").strip() if writer_el else ""
         ip = (writer_el.get("data-ip") or "").strip() if writer_el else ""
         is_fluid = bool(ip)
@@ -312,7 +328,6 @@ def fetch_gallery(gal_id: str, gal_name: str, blocked_rules: tuple, pages=(1, 2)
         for fut in as_completed(futures):
             try:
                 for item in fut.result():
-                    # 일반탭과 개념글탭 모두에 걸린 경우 추천수/조회수가 더 높은 최신값 우선
                     existing_item = merged.get(item["id"])
                     if not existing_item or item["recommend"] >= existing_item["recommend"]:
                         merged[item["id"]] = item
@@ -353,7 +368,6 @@ def send_hot_alerts(hot_posts: list):
 def cleanup_old_data():
     now_utc = datetime.now(timezone.utc)
 
-    # 1. 1일 경과 미평가 게시글 정리
     post_cutoff = (now_utc - timedelta(days=1)).isoformat()
     res_posts = (
         supabase.table("dc_posts")
@@ -364,7 +378,6 @@ def cleanup_old_data():
     )
     deleted_posts = len(res_posts.data) if res_posts.data else 0
 
-    # 2. 30일 이상 미갱신된 자투리 학습 토큰(-2 ~ +2점) 정리 (수동 등록/차단 규칙은 보존)
     token_cutoff = (now_utc - timedelta(days=30)).isoformat()
     res_tokens = (
         supabase.table("user_weights")
@@ -414,11 +427,9 @@ def main():
             p["feedback"] = prev.get("feedback", 0) if prev else 0
 
             if prev and prev.get("content"):
-                # 기존 글은 본문 재요청 없이 최신 추천수·조회수만 갱신
                 p["content"] = prev["content"]
                 valid_posts.append(p)
 
-                # 이전에 추천수 15 미만이었다가 이번에 15 이상 화제글로 승격된 경우 알림 대상 추가
                 prev_rec = prev.get("recommend") or 0
                 if prev_rec < HOT_RECOMMEND_THRESHOLD and p["recommend"] >= HOT_RECOMMEND_THRESHOLD:
                     p["_promoted"] = True
@@ -452,7 +463,6 @@ def main():
                         p["_promoted"] = False
                         hot_alert_posts.append(p)
 
-        # 알림 발송 전 임시 플래그 정리
         alerts_to_send = [dict(item) for item in hot_alert_posts]
         for p in valid_posts:
             p.pop("_promoted", None)
