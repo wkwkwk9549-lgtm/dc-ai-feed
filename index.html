@@ -22,13 +22,14 @@
     }
     .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px; }
     h1 { font-size: 16px; font-weight: 700; white-space: nowrap; }
-    .right-box { display: flex; align-items: center; gap: 6px; }
+    .right-box { display: flex; align-items: center; gap: 5px; }
     .status-txt { font-size: 11px; color: #94a3b8; white-space: nowrap; }
     .action-btn {
       background: #1e293b; color: #93c5fd; border: 1px solid #334155;
-      padding: 5px 9px; border-radius: 8px; font-size: 12px; cursor: pointer; white-space: nowrap;
+      padding: 5px 8px; border-radius: 8px; font-size: 12px; cursor: pointer; white-space: nowrap;
     }
     .action-btn.crawl { background: #1d4ed8; color: #fff; border-color: #2563eb; font-weight: 600; }
+    .action-btn.token-warn { border-color: #ef4444; color: #fca5a5; background: #450a0a; }
     .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
     .progress-wrap {
@@ -65,7 +66,6 @@
     }
     .tab.active { background: #3b82f6; color: #fff; font-weight: 600; }
 
-    /* 검색 바 */
     .search-row {
       display: flex; align-items: center; gap: 6px; margin-top: 2px;
     }
@@ -108,22 +108,29 @@
     }
     .card.read .title { color: #64748b; font-weight: 400; }
     .snippet {
-      font-size: 12px; color: #94a3b8; line-height: 1.4;
+      font-size: 12px; color: #94a3b8; line-height: 1.48;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-      overflow: hidden; word-break: keep-all;
+      overflow: hidden; word-break: keep-all; white-space: pre-line;
     }
-    .card.read .snippet { color: #475569; }
+    .snippet.expanded {
+      display: block; -webkit-line-clamp: unset; overflow: visible;
+      background: #0f172a; padding: 9px 10px; border-radius: 8px;
+      border: 1px solid #334155; color: #cbd5e1;
+    }
+    .card.read .snippet:not(.expanded) { color: #475569; }
+    .link-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
     .ext-link {
       display: inline-flex; align-items: center; gap: 4px; width: fit-content;
       background: #0f172a; border: 1px solid #334155; color: #7dd3fc;
-      padding: 4px 8px; border-radius: 6px; font-size: 11px; text-decoration: none;
+      padding: 4px 8px; border-radius: 6px; font-size: 11px; text-decoration: none; cursor: pointer;
     }
-    .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; gap: 4px; }
+    .ext-link.app-btn { color: #a7f3d0; border-color: #065f46; }
+    .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; gap: 4px; flex-wrap: wrap; }
     .stats { font-size: 11px; color: #64748b; white-space: nowrap; }
-    .btns { display: flex; gap: 5px; }
+    .btns { display: flex; gap: 4px; flex-wrap: wrap; }
     .fb-btn {
       background: #0f172a; border: 1px solid #334155; color: #cbd5e1;
-      padding: 5px 8px; border-radius: 8px; font-size: 12px; cursor: pointer; white-space: nowrap;
+      padding: 5px 7px; border-radius: 8px; font-size: 11px; cursor: pointer; white-space: nowrap;
     }
     .fb-btn.on-like { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
     .fb-btn.on-dislike { background: #450a0a; border-color: #ef4444; color: #fecaca; }
@@ -183,6 +190,7 @@
         <span class="status-txt" id="statusTxt">대기 중</span>
         <button class="action-btn crawl" id="crawlBtn" onclick="triggerCrawl()">⚡ 수집</button>
         <button class="action-btn" id="refreshBtn" onclick="loadData()">새로고침</button>
+        <button class="action-btn" id="tokenBtn" onclick="changeGithubToken()" title="GitHub 토큰 설정/변경">🔑</button>
       </div>
     </div>
 
@@ -253,6 +261,7 @@
 
     const READ_STORAGE_KEY = "dc_feed_read_ids";
     let readSet = new Set(JSON.parse(localStorage.getItem(READ_STORAGE_KEY) || "[]"));
+    let expandedSet = new Set();
 
     let posts = [];
     let weights = {};
@@ -276,6 +285,41 @@
       "사람", "생각", "느낌", "이유", "문제", "상황", "현황", "근황", "이번", "다음"
     ]);
 
+    function updateTokenBtnVisual(isInvalid = false) {
+      const btn = document.getElementById("tokenBtn");
+      const hasToken = Boolean(localStorage.getItem(GH_PAT_KEY));
+      btn.classList.toggle("token-warn", isInvalid || !hasToken);
+      btn.title = isInvalid
+        ? "GitHub 토큰 만료/오류 - 눌러서 재설정"
+        : (hasToken ? "GitHub 토큰 설정됨 (눌러서 변경)" : "GitHub 토큰 미등록 - 눌러서 입력");
+    }
+
+    function changeGithubToken(reasonMsg = "") {
+      const current = localStorage.getItem(GH_PAT_KEY) || "";
+      const masked = current ? `${current.slice(0, 12)}...${current.slice(-4)}` : "없음";
+      const guide = reasonMsg
+        ? `${reasonMsg}\n\n새 GitHub 토큰(github_pat_... 또는 ghp_...)을 입력하세요:`
+        : `현재 저장된 토큰: ${masked}\n\n새 GitHub 토큰을 입력하세요 (비워두면 유지, '삭제' 입력 시 초기화):`;
+
+      const input = prompt(guide);
+      if (input === null) return false;
+
+      const trimmed = input.trim();
+      if (!trimmed) return Boolean(current);
+
+      if (trimmed === "삭제") {
+        localStorage.removeItem(GH_PAT_KEY);
+        updateTokenBtnVisual(true);
+        alert("저장된 토큰을 삭제했습니다.");
+        return false;
+      }
+
+      localStorage.setItem(GH_PAT_KEY, trimmed);
+      updateTokenBtnVisual(false);
+      alert("새 GitHub 토큰이 저장되었습니다.");
+      return true;
+    }
+
     function stripJosa(word) {
       if (!/[가-힣]$/.test(word)) return word;
       const suffixes = [
@@ -298,6 +342,18 @@
         return { extLink: match[1], text: match[2] };
       }
       return { text: rawContent, extLink: "" };
+    }
+
+    // 모바일 웹 URL을 안드로이드 디시인사이드 공식 앱(com.dcinside.app) 인텐트 URL로 변환
+    function buildDcAppUrl(post) {
+      const galId = post.gallery_id || "thesingularity";
+      const postNo = post.post_no;
+      const fallbackUrl = encodeURIComponent(post.url);
+      return `intent://m.dcinside.com/board/${galId}/${postNo}#Intent;scheme=https;package=com.dcinside.app;S.browser_fallback_url=${fallbackUrl};end`;
+    }
+
+    function isAndroidDevice() {
+      return /Android/i.test(navigator.userAgent || "");
     }
 
     function getAuthorIdentifier(authorStr) {
@@ -401,6 +457,16 @@
       const input = document.getElementById("searchInput");
       input.value = "";
       onSearchInput("");
+    }
+
+    function toggleExpand(postId) {
+      if (expandedSet.has(postId)) {
+        expandedSet.delete(postId);
+      } else {
+        expandedSet.add(postId);
+        markRead(postId, false);
+      }
+      render();
     }
 
     async function blockAuthor(postId) {
@@ -551,6 +617,9 @@
           }
         }
       );
+      if (res.status === 401 || res.status === 403) {
+        return { _authError: res.status };
+      }
       if (!res.ok) return null;
       const data = await res.json();
       return (data.workflow_runs && data.workflow_runs[0]) || null;
@@ -618,6 +687,20 @@
         const elapsedSec = (Date.now() - startTime) / 1000;
         const run = await fetchLatestWorkflowRun(pat);
 
+        if (run && run._authError) {
+          stopProgressTimers();
+          saveCrawlState(null);
+          localStorage.removeItem(GH_PAT_KEY);
+          updateTokenBtnVisual(true);
+          document.getElementById("progressWrap").classList.remove("active");
+          isCrawling = false;
+          btn.disabled = false;
+          btn.textContent = "⚡ 수집";
+          statusTxt.textContent = "토큰 만료";
+          changeGithubToken(`⚠️ GitHub 토큰이 만료되었거나 권한이 없습니다 (HTTP ${run._authError}).`);
+          return true;
+        }
+
         if (run) {
           const runCreatedMs = new Date(run.created_at).getTime();
           const isMatchedRun =
@@ -632,9 +715,12 @@
 
             if (run.status === "completed") {
               const actualSec = Math.max(8, Math.round(elapsedSec));
+              const conclusionMsg = run.conclusion === "failure"
+                ? "⚠️ 수집 일부 실패 (Actions 로그 확인)"
+                : "✅ 수집 완료!";
               updateProgressBar(98, "4/4 DB 반영 및 화면 갱신 중...", "98% · 거의 완료", false);
               await loadData();
-              finishCrawlUI(actualSec, estTotalSec, "✅ 수집 완료!");
+              finishCrawlUI(actualSec, estTotalSec, conclusionMsg);
               return true;
             }
           }
@@ -663,6 +749,12 @@
       }
 
       const latest = await fetchLatestWorkflowRun(pat);
+      if (latest && latest._authError) {
+        localStorage.removeItem(GH_PAT_KEY);
+        updateTokenBtnVisual(true);
+        return false;
+      }
+
       if (latest && (latest.status === "queued" || latest.status === "in_progress")) {
         const startTime = new Date(latest.created_at).getTime();
         const estTotalSec = Math.max(15, Math.min(60, Number(localStorage.getItem(AVG_CRAWL_SEC_KEY) || "25")));
@@ -682,15 +774,15 @@
       return false;
     }
 
-    async function triggerCrawl() {
+    async function triggerCrawl(isAuto = false) {
       if (isCrawling) return;
 
       let pat = localStorage.getItem(GH_PAT_KEY);
       if (!pat) {
-        pat = prompt("GitHub 토큰(github_pat_...)을 한 번만 입력하세요.\n(이 기기 브라우저에만 안전하게 저장됩니다)");
-        if (!pat) return;
-        pat = pat.trim();
-        localStorage.setItem(GH_PAT_KEY, pat);
+        if (isAuto) return;
+        const ok = changeGithubToken("수집을 실행하려면 GitHub 토큰(github_pat_...)이 필요합니다.\n(이 기기 브라우저에만 안전하게 저장됩니다)");
+        if (!ok) return;
+        pat = localStorage.getItem(GH_PAT_KEY);
       }
 
       stopProgressTimers();
@@ -709,6 +801,9 @@
 
       try {
         const latestBefore = await fetchLatestWorkflowRun(pat);
+        if (latestBefore && latestBefore._authError) {
+          throw { status: latestBefore._authError };
+        }
         const prevRunId = latestBefore ? latestBefore.id : null;
 
         const res = await fetch(`https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/dispatches`, {
@@ -721,12 +816,11 @@
           body: JSON.stringify({ ref: "main" })
         });
 
-        if (res.status === 401 || res.status === 403) {
-          localStorage.removeItem(GH_PAT_KEY);
-          throw new Error("토큰 권한 오류 (다시 눌러 새 토큰을 입력하세요)");
+        if (!res.ok) {
+          throw { status: res.status };
         }
-        if (!res.ok) throw new Error(`GitHub 응답 오류 (${res.status})`);
 
+        updateTokenBtnVisual(false);
         const state = {
           startTime,
           estTotalSec,
@@ -740,21 +834,41 @@
         stopProgressTimers();
         saveCrawlState(null);
         document.getElementById("progressWrap").classList.remove("active");
-        alert(err.message);
-        statusTxt.textContent = "수집 실패";
         isCrawling = false;
         btn.disabled = false;
         btn.textContent = "⚡ 수집";
+
+        const code = err.status || 0;
+        if (code === 401) {
+          localStorage.removeItem(GH_PAT_KEY);
+          updateTokenBtnVisual(true);
+          statusTxt.textContent = "토큰 만료";
+          changeGithubToken("⚠️ 토큰 유효기간이 만료되었거나 잘못된 토큰입니다 (401 Unauthorized).");
+        } else if (code === 403) {
+          localStorage.removeItem(GH_PAT_KEY);
+          updateTokenBtnVisual(true);
+          statusTxt.textContent = "권한 부족";
+          changeGithubToken("⚠️ 토큰에 Actions(Read and write) 권한이 없습니다 (403 Forbidden).");
+        } else if (code === 404) {
+          statusTxt.textContent = "경로 오류";
+          alert("⚠️ 워크플로우 파일을 찾을 수 없습니다 (404 Not Found).\n저장소 이름(dc-ai-feed) 또는 .github/workflows/crawl.yml 파일명을 확인해 주세요.");
+        } else if (code === 422) {
+          statusTxt.textContent = "브랜치 오류";
+          alert("⚠️ main 브랜치 또는 workflow_dispatch 설정을 찾을 수 없습니다 (422).");
+        } else {
+          statusTxt.textContent = "수집 실패";
+          alert(`⚠️ 네트워크 또는 GitHub 서버 오류 (${err.message || code})`);
+        }
       }
     }
 
-    function markRead(postId) {
+    function markRead(postId, shouldRender = true) {
       if (!readSet.has(postId)) {
         readSet.add(postId);
         const arr = Array.from(readSet).slice(-1000);
         readSet = new Set(arr);
         localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(arr));
-        render();
+        if (shouldRender) render();
       }
     }
 
@@ -856,6 +970,7 @@
     function render() {
       const feed = document.getElementById("feed");
       const nowMs = Date.now();
+      const onAndroid = isAndroidDevice();
       let list = posts.filter(p => !isBlockedPost(p));
 
       if (onlyLiked) {
@@ -890,9 +1005,11 @@
 
       feed.innerHTML = list.map(p => {
         const isRead = readSet.has(p.id);
+        const isExpanded = expandedSet.has(p.id);
         const { text, extLink } = parseContentAndLink(p.content);
         const safeSnippet = text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
         const safeAuthor = (p.author || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const dcAppHref = buildDcAppUrl(p);
         let linkDomain = "";
         if (extLink) {
           try { linkDomain = new URL(extLink).hostname.replace(/^www\./, ""); } catch {}
@@ -909,9 +1026,13 @@
               ${isRead ? `<span class="read-badge">읽음</span>` : ""}
               <span class="score-tag">취향 ${p._score}</span>
             </div>
-            <a class="title" href="${p.url}" target="_blank" rel="noopener" onclick="markRead('${p.id}')">${p.title}</a>
-            ${safeSnippet ? `<p class="snippet">${safeSnippet}</p>` : ""}
-            ${extLink ? `<a class="ext-link" href="${extLink}" target="_blank" rel="noopener" onclick="markRead('${p.id}')">🔗 원문 링크 (${linkDomain || '열기'})</a>` : ""}
+            <a class="title" href="${p.url}" onclick="markRead('${p.id}', false)">${p.title}</a>
+            ${safeSnippet ? `<p class="snippet ${isExpanded ? 'expanded' : ''}">${safeSnippet}</p>` : ""}
+            <div class="link-row">
+              ${safeSnippet && safeSnippet.length > 70 ? `<button class="ext-link" onclick="toggleExpand('${p.id}')">${isExpanded ? '▲ 접기' : '📖 본문 펼치기'}</button>` : ""}
+              ${onAndroid ? `<a class="ext-link app-btn" href="${dcAppHref}" onclick="markRead('${p.id}', false)">📱 디시 앱</a>` : ""}
+              ${extLink ? `<a class="ext-link" href="${extLink}" onclick="markRead('${p.id}', false)">🔗 원문 (${linkDomain || '열기'})</a>` : ""}
+            </div>
             <div class="actions">
               <span class="stats">추천 ${p.recommend} · 조회 ${p.views}</span>
               <div class="btns">
@@ -934,7 +1055,7 @@
       const last = Number(localStorage.getItem(LAST_AUTO_CRAWL_KEY) || "0");
       if (Date.now() - last >= AUTO_CRAWL_INTERVAL_MS) {
         localStorage.setItem(LAST_AUTO_CRAWL_KEY, String(Date.now()));
-        triggerCrawl();
+        triggerCrawl(true);
       }
     }
 
@@ -964,6 +1085,8 @@
         loadData();
       }
     }, 3 * 60 * 1000);
+
+    updateTokenBtnVisual(false);
 
     (async () => {
       await loadData();
