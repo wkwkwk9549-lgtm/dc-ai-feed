@@ -11,10 +11,21 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
+    html, body {
       font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif;
-      background: #0f172a; color: #f1f5f9; padding-bottom: 40px;
+      background: #0f172a; color: #f1f5f9;
+      overscroll-behavior-y: contain;
     }
+    body { padding-bottom: 64px; }
+
+    /* 당겨서 새로고침 인디케이터 */
+    .ptr-indicator {
+      height: 0; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+      background: #020617; color: #60a5fa; font-size: 12px; font-weight: 600;
+      transition: height 0.2s ease;
+    }
+
     header {
       position: sticky; top: 0; z-index: 10;
       background: rgba(15, 23, 42, 0.94); backdrop-filter: blur(8px);
@@ -31,6 +42,15 @@
     .action-btn.crawl { background: #1d4ed8; color: #fff; border-color: #2563eb; font-weight: 600; }
     .action-btn.token-warn { border-color: #ef4444; color: #fca5a5; background: #450a0a; }
     .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* 새 글 도착 알림 배너 (앱 복귀 시 위치 고정용) */
+    .new-posts-banner {
+      display: none; width: 100%; margin-bottom: 8px;
+      background: #1e3a8a; border: 1px solid #3b82f6; color: #dbeafe;
+      padding: 7px 10px; border-radius: 9px; font-size: 12px; font-weight: 600;
+      text-align: center; cursor: pointer;
+    }
+    .new-posts-banner.visible { display: block; }
 
     .progress-wrap {
       display: none; flex-direction: column; gap: 5px;
@@ -84,7 +104,9 @@
     .card {
       background: #1e293b; border-radius: 12px; padding: 12px 14px;
       border: 1px solid #334155; display: flex; flex-direction: column; gap: 8px;
+      scroll-margin-top: 130px;
     }
+    .card.last-clicked { border-color: #60a5fa; box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35); }
     .card.hot { border-color: #f59e0b; background: linear-gradient(180deg, #27231d 0%, #1e293b 100%); }
     .card.liked { border-color: #22c55e; }
     .card.disliked { opacity: 0.45; }
@@ -108,13 +130,13 @@
     }
     .card.read .title { color: #64748b; font-weight: 400; }
     .snippet {
-      font-size: 12px; color: #94a3b8; line-height: 1.48;
-      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      font-size: 12px; color: #94a3b8; line-height: 1.52;
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
       overflow: hidden; word-break: keep-all; white-space: pre-line;
     }
     .snippet.expanded {
       display: block; -webkit-line-clamp: unset; overflow: visible;
-      background: #0f172a; padding: 9px 10px; border-radius: 8px;
+      background: #0f172a; padding: 10px 11px; border-radius: 8px;
       border: 1px solid #334155; color: #cbd5e1;
     }
     .card.read .snippet:not(.expanded) { color: #475569; }
@@ -135,6 +157,22 @@
     .fb-btn.on-like { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
     .fb-btn.on-dislike { background: #450a0a; border-color: #ef4444; color: #fecaca; }
     .fb-btn.ban-author { color: #fca5a5; border-color: #7f1d1d; }
+
+    /* 우측 하단 맨 위로(FAB) 버튼 */
+    .scroll-top-fab {
+      position: fixed; right: 16px; bottom: 20px; z-index: 30;
+      width: 42px; height: 42px; border-radius: 50%;
+      background: rgba(30, 41, 59, 0.9); backdrop-filter: blur(6px);
+      border: 1px solid #475569; color: #f8fafc;
+      font-size: 15px; font-weight: 700; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      opacity: 0; pointer-events: none; transform: translateY(10px);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    .scroll-top-fab.visible {
+      opacity: 1; pointer-events: auto; transform: translateY(0);
+    }
 
     /* 키워드 관리 모달 */
     .modal-backdrop {
@@ -183,16 +221,24 @@
   </style>
 </head>
 <body>
+  <!-- 당겨서 새로고침 인디케이터 -->
+  <div class="ptr-indicator" id="ptrIndicator">↓ 당겨서 새로고침</div>
+
   <header>
     <div class="top-row">
       <h1>🤖 내 특갤 피드</h1>
       <div class="right-box">
         <span class="status-txt" id="statusTxt">대기 중</span>
         <button class="action-btn crawl" id="crawlBtn" onclick="triggerCrawl()">⚡ 수집</button>
-        <button class="action-btn" id="refreshBtn" onclick="loadData()">새로고침</button>
+        <button class="action-btn" id="refreshBtn" onclick="loadData(true)">새로고침</button>
         <button class="action-btn" id="tokenBtn" onclick="changeGithubToken()" title="GitHub 토큰 설정/변경">🔑</button>
       </div>
     </div>
+
+    <!-- 앱 복귀 시 위치 고정용 새 글 도착 알림 배너 -->
+    <button class="new-posts-banner" id="newPostsBanner" onclick="applyPendingUpdate()">
+      ✨ 새 글이 도착했습니다 (눌러서 피드 갱신)
+    </button>
 
     <div class="progress-wrap" id="progressWrap">
       <div class="progress-info">
@@ -227,6 +273,9 @@
 
   <main class="feed" id="feed">불러오는 중...</main>
 
+  <!-- 우측 하단 맨 위로 버튼 -->
+  <button class="scroll-top-fab" id="scrollTopFab" onclick="scrollToTop()" title="맨 위로">▲</button>
+
   <!-- 키워드 관리 모달 -->
   <div class="modal-backdrop" id="kwModal" onclick="if(event.target===this) closeKwModal()">
     <div class="modal-sheet">
@@ -258,6 +307,7 @@
     const GH_PAT_KEY = "dc_feed_gh_pat";
     const AVG_CRAWL_SEC_KEY = "dc_feed_avg_crawl_sec";
     const CRAWL_STATE_KEY = "dc_feed_active_crawl";
+    const LAST_CLICKED_KEY = "dc_feed_last_clicked";
 
     const READ_STORAGE_KEY = "dc_feed_read_ids";
     let readSet = new Set(JSON.parse(localStorage.getItem(READ_STORAGE_KEY) || "[]"));
@@ -273,6 +323,10 @@
     let isCrawling = false;
     let lastLoadedAt = 0;
 
+    // 복귀 시 스크롤 위치 고정 및 대기 중인 새 데이터 보관
+    let lastClickedPostId = sessionStorage.getItem(LAST_CLICKED_KEY) || "";
+    let pendingPostsData = null;
+
     let uiTickTimer = null;
     let ghPollTimer = null;
     let hideBarTimer = null;
@@ -284,6 +338,13 @@
       "완전", "너무", "존나", "개추", "추천", "개념", "ㅇㅇ", "ㅋㅋ", "ㅎㅎ", "ㅠㅠ",
       "사람", "생각", "느낌", "이유", "문제", "상황", "현황", "근황", "이번", "다음"
     ]);
+
+    function decodeHtmlEntities(str) {
+      if (!str) return "";
+      const txt = document.createElement("textarea");
+      txt.innerHTML = str;
+      return txt.value;
+    }
 
     function updateTokenBtnVisual(isInvalid = false) {
       const btn = document.getElementById("tokenBtn");
@@ -339,12 +400,11 @@
       if (!rawContent) return { text: "", extLink: "" };
       const match = rawContent.match(/^\[LINK:(https?:\/\/[^\]]+)\]\s*(.*)$/s);
       if (match) {
-        return { extLink: match[1], text: match[2] };
+        return { extLink: match[1], text: decodeHtmlEntities(match[2]) };
       }
-      return { text: rawContent, extLink: "" };
+      return { text: decodeHtmlEntities(rawContent), extLink: "" };
     }
 
-    // 모바일 웹 URL을 안드로이드 디시인사이드 공식 앱(com.dcinside.app) 인텐트 URL로 변환
     function buildDcAppUrl(post) {
       const galId = post.gallery_id || "thesingularity";
       const postNo = post.post_no;
@@ -370,7 +430,7 @@
       if (post.subject) tokens.add(`sub:${post.subject.toLowerCase()}`);
 
       const { text } = parseContentAndLink(post.content);
-      const combinedText = `${post.title} ${text.slice(0, 300)}`;
+      const combinedText = `${decodeHtmlEntities(post.title)} ${text.slice(0, 300)}`;
       const rawWords = combinedText
         .toLowerCase()
         .replace(/[^가-힣a-z0-9\s]/g, " ")
@@ -389,7 +449,7 @@
 
     function isBlockedPost(post) {
       const { text } = parseContentAndLink(post.content);
-      const fullTextLower = `${post.title} ${text}`.toLowerCase();
+      const fullTextLower = `${decodeHtmlEntities(post.title)} ${text}`.toLowerCase();
       const subjToken = post.subject ? `sub:${post.subject.toLowerCase()}` : "";
       const authorFull = (post.author || "").toLowerCase();
       const authorKey = getAuthorIdentifier(post.author);
@@ -422,7 +482,7 @@
       tokens.forEach(t => { pref += (weights[t] || 0); });
 
       const { text } = parseContentAndLink(post.content);
-      const fullTextLower = `${post.title} ${text}`.toLowerCase();
+      const fullTextLower = `${decodeHtmlEntities(post.title)} ${text}`.toLowerCase();
       const tokenSet = new Set(tokens);
       for (const [kw, score] of Object.entries(weights)) {
         if (score >= 10 && !kw.startsWith("sub:") && !kw.startsWith("author:") && !tokenSet.has(kw) && fullTextLower.includes(kw)) {
@@ -464,9 +524,29 @@
         expandedSet.delete(postId);
       } else {
         expandedSet.add(postId);
-        markRead(postId, false);
+        onOpenPost(postId, false);
       }
       render();
+    }
+
+    // 글 제목/앱/원문 클릭 시 읽음 기록 + 마지막 클릭 위치 저장
+    function onOpenPost(postId, shouldRender = false) {
+      lastClickedPostId = postId;
+      sessionStorage.setItem(LAST_CLICKED_KEY, postId);
+      markRead(postId, shouldRender);
+    }
+
+    function applyPendingUpdate() {
+      const banner = document.getElementById("newPostsBanner");
+      banner.classList.remove("visible");
+      if (pendingPostsData) {
+        posts = pendingPostsData;
+        pendingPostsData = null;
+        syncReadStorageWithPosts(posts);
+        render();
+      } else {
+        loadData(true);
+      }
     }
 
     async function blockAuthor(postId) {
@@ -719,7 +799,7 @@
                 ? "⚠️ 수집 일부 실패 (Actions 로그 확인)"
                 : "✅ 수집 완료!";
               updateProgressBar(98, "4/4 DB 반영 및 화면 갱신 중...", "98% · 거의 완료", false);
-              await loadData();
+              await loadData(true);
               finishCrawlUI(actualSec, estTotalSec, conclusionMsg);
               return true;
             }
@@ -727,7 +807,7 @@
         }
 
         if (elapsedSec > 75) {
-          await loadData();
+          await loadData(true);
           finishCrawlUI(null, null, "✅ 피드 갱신 완료");
           return true;
         }
@@ -900,7 +980,8 @@
       render();
     }
 
-    async function loadData() {
+    // forceRender=false(백그라운드/복귀 조회)일 때는 현재 스크롤 위치 보호를 위해 배너만 띄움
+    async function loadData(forceRender = true) {
       const btn = document.getElementById("refreshBtn");
       const statusTxt = document.getElementById("statusTxt");
       const feed = document.getElementById("feed");
@@ -918,15 +999,30 @@
         if (postRes.error) throw postRes.error;
         if (weightRes.error) throw weightRes.error;
 
-        posts = postRes.data || [];
-        syncReadStorageWithPosts(posts);
-
+        const fetchedPosts = postRes.data || [];
         weights = {};
         (weightRes.data || []).forEach(r => { weights[r.token] = r.score; });
 
         lastLoadedAt = Date.now();
         const now = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-        statusTxt.textContent = `${posts.length}건 (${now})`;
+        statusTxt.textContent = `${fetchedPosts.length}건 (${now})`;
+
+        if (!forceRender && posts.length > 0 && window.scrollY > 120) {
+          const oldIds = new Set(posts.map(p => p.id));
+          const newCount = fetchedPosts.filter(p => !oldIds.has(p.id)).length;
+          pendingPostsData = fetchedPosts;
+          const banner = document.getElementById("newPostsBanner");
+          banner.textContent = newCount > 0
+            ? `✨ 새 글 ${newCount}건 도착 (눌러서 피드 갱신)`
+            : `🔄 최신 추천수·목록 반영됨 (눌러서 정렬 갱신)`;
+          banner.classList.add("visible");
+          return;
+        }
+
+        pendingPostsData = null;
+        document.getElementById("newPostsBanner").classList.remove("visible");
+        posts = fetchedPosts;
+        syncReadStorageWithPosts(posts);
         render();
       } catch (err) {
         statusTxt.textContent = "오류 발생";
@@ -985,7 +1081,7 @@
       if (searchQuery) {
         list = list.filter(p => {
           const { text } = parseContentAndLink(p.content);
-          const hay = `${p.title} ${text} ${p.author || ""} ${p.subject || ""}`.toLowerCase();
+          const hay = `${decodeHtmlEntities(p.title)} ${text} ${p.author || ""} ${p.subject || ""}`.toLowerCase();
           return hay.includes(searchQuery);
         });
       }
@@ -1006,17 +1102,22 @@
       feed.innerHTML = list.map(p => {
         const isRead = readSet.has(p.id);
         const isExpanded = expandedSet.has(p.id);
+        const isLastClicked = lastClickedPostId === p.id;
         const { text, extLink } = parseContentAndLink(p.content);
+        const cleanTitle = decodeHtmlEntities(p.title);
+        const safeTitle = cleanTitle.replace(/</g, "&lt;").replace(/>/g, "&gt;");
         const safeSnippet = text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
-        const safeAuthor = (p.author || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const safeAuthor = decodeHtmlEntities(p.author || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         const dcAppHref = buildDcAppUrl(p);
         let linkDomain = "";
         if (extLink) {
           try { linkDomain = new URL(extLink).hostname.replace(/^www\./, ""); } catch {}
         }
 
+        const hasLongBody = safeSnippet && (safeSnippet.length > 85 || safeSnippet.includes("\n"));
+
         return `
-          <article class="card ${p._hot ? 'hot' : ''} ${p.feedback === 1 ? 'liked' : ''} ${p.feedback === -1 ? 'disliked' : ''} ${isRead ? 'read' : ''}">
+          <article id="card_${p.id}" class="card ${isLastClicked ? 'last-clicked' : ''} ${p._hot ? 'hot' : ''} ${p.feedback === 1 ? 'liked' : ''} ${p.feedback === -1 ? 'disliked' : ''} ${isRead ? 'read' : ''}">
             <div class="meta">
               <span class="badge">${p.gallery_name}</span>
               ${p._hot ? `<span class="hot-badge">🔥 인기</span>` : ""}
@@ -1026,12 +1127,12 @@
               ${isRead ? `<span class="read-badge">읽음</span>` : ""}
               <span class="score-tag">취향 ${p._score}</span>
             </div>
-            <a class="title" href="${p.url}" onclick="markRead('${p.id}', false)">${p.title}</a>
+            <a class="title" href="${p.url}" onclick="onOpenPost('${p.id}', false)">${safeTitle}</a>
             ${safeSnippet ? `<p class="snippet ${isExpanded ? 'expanded' : ''}">${safeSnippet}</p>` : ""}
             <div class="link-row">
-              ${safeSnippet && safeSnippet.length > 70 ? `<button class="ext-link" onclick="toggleExpand('${p.id}')">${isExpanded ? '▲ 접기' : '📖 본문 펼치기'}</button>` : ""}
-              ${onAndroid ? `<a class="ext-link app-btn" href="${dcAppHref}" onclick="markRead('${p.id}', false)">📱 디시 앱</a>` : ""}
-              ${extLink ? `<a class="ext-link" href="${extLink}" onclick="markRead('${p.id}', false)">🔗 원문 (${linkDomain || '열기'})</a>` : ""}
+              ${hasLongBody ? `<button class="ext-link" onclick="toggleExpand('${p.id}')">${isExpanded ? '▲ 접기' : '📖 본문 펼치기'}</button>` : ""}
+              ${onAndroid ? `<a class="ext-link app-btn" href="${dcAppHref}" onclick="onOpenPost('${p.id}', false)">📱 디시 앱</a>` : ""}
+              ${extLink ? `<a class="ext-link" href="${extLink}" onclick="onOpenPost('${p.id}', false)">🔗 원문 (${linkDomain || '열기'})</a>` : ""}
             </div>
             <div class="actions">
               <span class="stats">추천 ${p.recommend} · 조회 ${p.views}</span>
@@ -1047,6 +1148,52 @@
       }).join("");
     }
 
+    // 우측 하단 맨 위로 FAB 버튼 노출 제어
+    function scrollToTop() {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    window.addEventListener("scroll", () => {
+      const fab = document.getElementById("scrollTopFab");
+      fab.classList.toggle("visible", window.scrollY > 360);
+    }, { passive: true });
+
+    // 모바일 당겨서 새로고침 (Pull-to-Refresh)
+    let touchStartY = 0;
+    let isPulling = false;
+    const ptrEl = document.getElementById("ptrIndicator");
+
+    window.addEventListener("touchstart", (e) => {
+      if (window.scrollY <= 0 && e.touches.length === 1) {
+        touchStartY = e.touches[0].clientY;
+        isPulling = true;
+      } else {
+        isPulling = false;
+      }
+    }, { passive: true });
+
+    window.addEventListener("touchmove", (e) => {
+      if (!isPulling || window.scrollY > 0) return;
+      const deltaY = e.touches[0].clientY - touchStartY;
+      if (deltaY > 15) {
+        const height = Math.min(48, Math.round(deltaY * 0.45));
+        ptrEl.style.height = `${height}px`;
+        ptrEl.textContent = deltaY > 85 ? "↻ 놓으면 새로고침" : "↓ 당겨서 새로고침";
+      }
+    }, { passive: true });
+
+    window.addEventListener("touchend", (e) => {
+      if (!isPulling) return;
+      const endY = e.changedTouches[0].clientY;
+      const deltaY = endY - touchStartY;
+      isPulling = false;
+      ptrEl.style.height = "0px";
+
+      if (window.scrollY <= 0 && deltaY > 85) {
+        loadData(true);
+      }
+    }, { passive: true });
+
     const AUTO_CRAWL_INTERVAL_MS = 10 * 60 * 1000;
     const LAST_AUTO_CRAWL_KEY = "dc_feed_last_auto_crawl";
 
@@ -1061,10 +1208,14 @@
 
     async function refreshOnReturn() {
       if (document.visibilityState === "visible") {
+        // 복귀 직후 방금 클릭한 카드에 읽음 표시만 즉시 반영 (순위는 유지)
+        if (lastClickedPostId) {
+          render();
+        }
         const resumed = await resumeCrawlIfActive();
         if (!resumed && !isCrawling) {
-          if (Date.now() - lastLoadedAt > 15000) {
-            await loadData();
+          if (Date.now() - lastLoadedAt > 20000) {
+            await loadData(false);
           }
           maybeAutoCrawlOnOpen();
         }
@@ -1072,24 +1223,39 @@
     }
 
     document.addEventListener("visibilitychange", refreshOnReturn);
-    window.addEventListener("pageshow", async () => {
+    window.addEventListener("pageshow", async (e) => {
+      if (lastClickedPostId && posts.length > 0) {
+        render();
+        const cardEl = document.getElementById(`card_${lastClickedPostId}`);
+        if (cardEl && e.persisted) {
+          cardEl.scrollIntoView({ block: "center" });
+        }
+      }
       const resumed = await resumeCrawlIfActive();
       if (!resumed && !isCrawling) {
-        await loadData();
+        if (posts.length === 0) {
+          await loadData(true);
+        } else if (Date.now() - lastLoadedAt > 20000) {
+          await loadData(false);
+        }
         maybeAutoCrawlOnOpen();
       }
     });
 
     setInterval(() => {
       if (document.visibilityState === "visible" && !isCrawling) {
-        loadData();
+        loadData(false);
       }
     }, 3 * 60 * 1000);
 
     updateTokenBtnVisual(false);
 
     (async () => {
-      await loadData();
+      await loadData(true);
+      if (lastClickedPostId) {
+        const cardEl = document.getElementById(`card_${lastClickedPostId}`);
+        if (cardEl) cardEl.scrollIntoView({ block: "center" });
+      }
       const resumed = await resumeCrawlIfActive();
       if (!resumed) {
         maybeAutoCrawlOnOpen();
