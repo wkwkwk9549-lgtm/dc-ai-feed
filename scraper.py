@@ -17,6 +17,7 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 KST = timezone(timedelta(hours=9))
+HOT_RECOMMEND_THRESHOLD = 15
 
 GALLERIES = [
     {"id": "thesingularity", "name": "특갤"},
@@ -311,7 +312,10 @@ def fetch_gallery(gal_id: str, gal_name: str, blocked_rules: tuple, pages=(1, 2)
         for fut in as_completed(futures):
             try:
                 for item in fut.result():
-                    merged[item["id"]] = item
+                    # 일반탭과 개념글탭 모두에 걸린 경우 추천수/조회수가 더 높은 최신값 우선
+                    existing_item = merged.get(item["id"])
+                    if not existing_item or item["recommend"] >= existing_item["recommend"]:
+                        merged[item["id"]] = item
             except Exception as e:
                 print(f"[{gal_name}] 페이지 수집 일부 실패: {e}")
 
@@ -324,7 +328,8 @@ def send_hot_alerts(hot_posts: list):
 
     lines = ["🔥 **[특갤 핵심 정보글 알림]**"]
     for p in hot_posts[:5]:
-        lines.append(f"- [{p['title']}]({p['url']}) (추천 {p['recommend']} / 조회 {p['views']})")
+        tag = "🚀 승격" if p.pop("_promoted", False) else "🆕 신규"
+        lines.append(f"- [{tag}] [{p['title']}]({p['url']}) (추천 {p['recommend']} / 조회 {p['views']})")
     msg = "\n".join(lines)
 
     if DISCORD_WEBHOOK_URL:
@@ -392,7 +397,7 @@ def main():
         ids = [p["id"] for p in posts]
         existing = (
             supabase.table("dc_posts")
-            .select("id,feedback,created_at,content")
+            .select("id,feedback,created_at,content,recommend")
             .in_("id", ids)
             .execute()
         )
@@ -400,7 +405,7 @@ def main():
 
         valid_posts = []
         deleted_during_fetch = []
-        new_hot_posts = []
+        hot_alert_posts = []
         to_fetch = []
 
         for p in posts:
@@ -409,8 +414,15 @@ def main():
             p["feedback"] = prev.get("feedback", 0) if prev else 0
 
             if prev and prev.get("content"):
+                # 기존 글은 본문 재요청 없이 최신 추천수·조회수만 갱신
                 p["content"] = prev["content"]
                 valid_posts.append(p)
+
+                # 이전에 추천수 15 미만이었다가 이번에 15 이상 화제글로 승격된 경우 알림 대상 추가
+                prev_rec = prev.get("recommend") or 0
+                if prev_rec < HOT_RECOMMEND_THRESHOLD and p["recommend"] >= HOT_RECOMMEND_THRESHOLD:
+                    p["_promoted"] = True
+                    hot_alert_posts.append(p)
             else:
                 to_fetch.append((p, is_rec_tab))
 
@@ -436,15 +448,21 @@ def main():
                 else:
                     p["content"] = content
                     valid_posts.append(p)
-                    if p["recommend"] >= 15:
-                        new_hot_posts.append(p)
+                    if p["recommend"] >= HOT_RECOMMEND_THRESHOLD:
+                        p["_promoted"] = False
+                        hot_alert_posts.append(p)
+
+        # 알림 발송 전 임시 플래그 정리
+        alerts_to_send = [dict(item) for item in hot_alert_posts]
+        for p in valid_posts:
+            p.pop("_promoted", None)
 
         if valid_posts:
             supabase.table("dc_posts").upsert(valid_posts, on_conflict="id").execute()
         if deleted_during_fetch:
             supabase.table("dc_posts").delete().in_("id", deleted_during_fetch).execute()
 
-        send_hot_alerts(new_hot_posts)
+        send_hot_alerts(alerts_to_send)
         print(f"총 {len(valid_posts)}건 반영 완료 (신규 본문: {len(to_fetch)}건, 필터 제외: {len(deleted_during_fetch)}건)")
 
     cleanup_old_data()
