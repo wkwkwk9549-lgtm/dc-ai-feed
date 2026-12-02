@@ -2,7 +2,7 @@ name: Crawl DC AI Galleries
 
 on:
   schedule:
-    - cron: "0/10 * * * *"
+    - cron: "0 23,0-16 * * *" # 한국시간(KST) 오전 8시 ~ 새벽 1시 매시 정각 실행
   workflow_dispatch:
 
 jobs:
