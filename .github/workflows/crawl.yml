@@ -1,9 +1,9 @@
 name: Crawl DC AI Galleries
 
 on:
-schedule:
-  - cron: "7,22,37,52 23,0-15 * * *"
-  - cron: "7 16 * * *"
+  schedule:
+    - cron: "7,22,37,52 23,0-15 * * *" # KST 08:07 ~ 00:52 (15분 간격)
+    - cron: "7 16 * * *"              # KST 01:07
   workflow_dispatch:
 
 concurrency:
