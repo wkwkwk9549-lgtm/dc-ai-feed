@@ -250,14 +250,17 @@
       </div>
     </div>
 
-    <div class="tabs" id="tabs">
-      <button class="tab active" data-sort="smart" onclick="setSort('smart', this)">✨ 내 취향순</button>
-      <button class="tab" data-sort="recent" onclick="setSort('recent', this)">🕒 최신순</button>
-      <button class="tab" id="recent6hToggle" onclick="toggleRecent6h(this)">⚡ 6시간 이내</button>
-      <button class="tab" id="likedToggle" onclick="toggleLiked(this)">👍 보관함</button>
-      <button class="tab" id="unreadToggle" onclick="toggleUnread(this)">👀 안 읽음</button>
-      <button class="tab" onclick="openKwModal()">⚙️ 키워드</button>
-    </div>
+<div class="tabs" id="tabs">
+  <button class="tab active" data-sort="smart" onclick="setSort('smart', this)">✨ 내 취향순</button>
+  <button class="tab" data-sort="recent" onclick="setSort('recent', this)">🕒 최신순</button>
+  <button class="tab" data-gal="all" onclick="setGalleryFilter('all', this)">🌐 전체</button>
+  <button class="tab" data-gal="thesingularity" onclick="setGalleryFilter('thesingularity', this)">특갤</button>
+  <button class="tab" data-gal="ai_use" onclick="setGalleryFilter('ai_use', this)">AI활용</button>
+  <button class="tab" id="recent6hToggle" onclick="toggleRecent6h(this)">⚡ 6시간 이내</button>
+  <button class="tab" id="likedToggle" onclick="toggleLiked(this)">👍 보관함</button>
+  <button class="tab" id="unreadToggle" onclick="toggleUnread(this)">👀 안 읽음</button>
+  <button class="tab" onclick="openKwModal()">⚙️ 키워드</button>
+</div>
 
     <div class="search-row">
       <input
@@ -316,6 +319,12 @@
     let posts = [];
     let weights = {};
     let currentSort = "smart";
+    function setGalleryFilter(galId, el) {
+  currentGallery = galId;
+  document.querySelectorAll("[data-gal]").forEach(b => b.classList.remove("active"));
+  el.classList.add("active");
+  render();
+}
     let onlyUnread = false;
     let onlyLiked = false;
     let onlyRecent6h = false;
@@ -992,7 +1001,7 @@
 
       try {
         const [postRes, weightRes] = await Promise.all([
-          db.from("dc_posts").select("*").eq("gallery_id", "thesingularity").order("post_no", { ascending: false }).limit(250),
+          db.from("dc_posts").select("*").order("post_no", { ascending: false }).limit(300),
           db.from("user_weights").select("*")
         ]);
 
@@ -1068,7 +1077,9 @@
       const nowMs = Date.now();
       const onAndroid = isAndroidDevice();
       let list = posts.filter(p => !isBlockedPost(p));
-
+      if (currentGallery !== "all") {
+  list = list.filter(p => p.gallery_id === currentGallery);
+}
       if (onlyLiked) {
         list = list.filter(p => p.feedback === 1);
       }
@@ -1088,11 +1099,12 @@
 
       list = list.map(p => ({ ...p, _score: calcScore(p), _hot: isHotPost(p) }));
 
-      if (currentSort === "smart") {
-        list.sort((a, b) => b._score - a._score);
-      } else {
-        list.sort((a, b) => (Number(b.post_no) || 0) - (Number(a.post_no) || 0));
-      }
+     // render() 함수의 정렬 영역 수정
+if (currentSort === "smart") {
+  list.sort((a, b) => b._score - a._score);
+} else {
+  list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+}
 
       if (!list.length) {
         feed.innerHTML = "<p style='color:#94a3b8;padding:20px;'>조건에 맞는 글이 없습니다.</p>";
