@@ -1001,7 +1001,7 @@
 
       try {
         const [postRes, weightRes] = await Promise.all([
-          db.from("dc_posts").select("*").order("post_no", { ascending: false }).limit(300),
+          db.from("dc_posts").select("*").order("created_at", { ascending: false }).limit(300),
           db.from("user_weights").select("*")
         ]);
 
