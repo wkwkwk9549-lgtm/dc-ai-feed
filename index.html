@@ -319,6 +319,7 @@
     let posts = [];
     let weights = {};
     let currentSort = "smart";
+    let currentGallery = "all"; // <-- 이 줄과 아래 함수가 빠진 상태입니다
     function setGalleryFilter(galId, el) {
   currentGallery = galId;
   document.querySelectorAll("[data-gal]").forEach(b => b.classList.remove("active"));
