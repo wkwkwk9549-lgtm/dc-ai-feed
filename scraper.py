@@ -22,6 +22,7 @@ HOT_RECOMMEND_THRESHOLD = 10
 
 GALLERIES = [
     {"id": "thesingularity", "name": "특갤"},
+    {"id": "ai_utilize", "name": "AI활용"},
 ]
 
 HEADERS = {
