@@ -311,7 +311,7 @@
     const AVG_CRAWL_SEC_KEY = "dc_feed_avg_crawl_sec";
     const CRAWL_STATE_KEY = "dc_feed_active_crawl";
     const LAST_CLICKED_KEY = "dc_feed_last_clicked";
-
+    const LAST_SCROLL_Y_KEY = "dc_feed_last_scroll_y"; // <-- 추가
     const READ_STORAGE_KEY = "dc_feed_read_ids";
     let readSet = new Set(JSON.parse(localStorage.getItem(READ_STORAGE_KEY) || "[]"));
     let expandedSet = new Set();
@@ -540,11 +540,12 @@
     }
 
     // 글 제목/앱/원문 클릭 시 읽음 기록 + 마지막 클릭 위치 저장
-    function onOpenPost(postId, shouldRender = false) {
-      lastClickedPostId = postId;
-      sessionStorage.setItem(LAST_CLICKED_KEY, postId);
-      markRead(postId, shouldRender);
-    }
+   function onOpenPost(postId, shouldRender = false) {
+    lastClickedPostId = postId;
+    sessionStorage.setItem(LAST_CLICKED_KEY, postId);
+    sessionStorage.setItem(LAST_SCROLL_Y_KEY, String(Math.round(window.scrollY))); // <-- 추가
+    markRead(postId, shouldRender);
+  }
 
     function applyPendingUpdate() {
       const banner = document.getElementById("newPostsBanner");
@@ -1218,62 +1219,76 @@ if (currentSort === "smart") {
         triggerCrawl(true);
       }
     }
-
-    async function refreshOnReturn() {
-      if (document.visibilityState === "visible") {
-        // 복귀 직후 방금 클릭한 카드에 읽음 표시만 즉시 반영 (순위는 유지)
-        if (lastClickedPostId) {
-          render();
-        }
-        const resumed = await resumeCrawlIfActive();
-        if (!resumed && !isCrawling) {
-          if (Date.now() - lastLoadedAt > 20000) {
-            await loadData(false);
-          }
-          maybeAutoCrawlOnOpen();
-        }
-      }
+function restoreScrollPosition() {
+  const savedY = sessionStorage.getItem(LAST_SCROLL_Y_KEY);
+  if (savedY !== null) {
+    const y = Number(savedY);
+    if (!Number.isNaN(y) && y > 0) {
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: y, behavior: "instant" });
+      });
     }
+  }
+}
 
-    document.addEventListener("visibilitychange", refreshOnReturn);
-    window.addEventListener("pageshow", async (e) => {
-      if (lastClickedPostId && posts.length > 0) {
-        render();
-        const cardEl = document.getElementById(`card_${lastClickedPostId}`);
-        if (cardEl && e.persisted) {
-          cardEl.scrollIntoView({ block: "center" });
-        }
+async function refreshOnReturn() {
+  if (document.visibilityState === "visible") {
+    if (lastClickedPostId) {
+      document.querySelectorAll(".card.last-clicked").forEach(el => el.classList.remove("last-clicked"));
+      const cardEl = document.getElementById(`card_${lastClickedPostId}`);
+      if (cardEl) {
+        cardEl.classList.add("read", "last-clicked");
       }
-      const resumed = await resumeCrawlIfActive();
-      if (!resumed && !isCrawling) {
-        if (posts.length === 0) {
-          await loadData(true);
-        } else if (Date.now() - lastLoadedAt > 20000) {
-          await loadData(false);
-        }
-        maybeAutoCrawlOnOpen();
+      restoreScrollPosition();
+    }
+    const resumed = await resumeCrawlIfActive();
+    if (!resumed && !isCrawling) {
+      if (Date.now() - lastLoadedAt > 20000) {
+        await loadData(false);
       }
-    });
+      maybeAutoCrawlOnOpen();
+    }
+  }
+}
 
-    setInterval(() => {
-      if (document.visibilityState === "visible" && !isCrawling) {
-        loadData(false);
-      }
-    }, 3 * 60 * 1000);
-
-    updateTokenBtnVisual(false);
-
-    (async () => {
+document.addEventListener("visibilitychange", refreshOnReturn);
+window.addEventListener("pageshow", async (e) => {
+  if (lastClickedPostId && posts.length > 0) {
+    document.querySelectorAll(".card.last-clicked").forEach(el => el.classList.remove("last-clicked"));
+    const cardEl = document.getElementById(`card_${lastClickedPostId}`);
+    if (cardEl) {
+      cardEl.classList.add("read", "last-clicked");
+    }
+    restoreScrollPosition();
+  }
+  const resumed = await resumeCrawlIfActive();
+  if (!resumed && !isCrawling) {
+    if (posts.length === 0) {
       await loadData(true);
-      if (lastClickedPostId) {
-        const cardEl = document.getElementById(`card_${lastClickedPostId}`);
-        if (cardEl) cardEl.scrollIntoView({ block: "center" });
-      }
-      const resumed = await resumeCrawlIfActive();
-      if (!resumed) {
-        maybeAutoCrawlOnOpen();
-      }
-    })();
+    } else if (Date.now() - lastLoadedAt > 20000) {
+      await loadData(false);
+    }
+    maybeAutoCrawlOnOpen();
+  }
+});
+
+setInterval(() => {
+  if (document.visibilityState === "visible" && !isCrawling) {
+    loadData(false);
+  }
+}, 3 * 60 * 1000);
+
+updateTokenBtnVisual(false);
+
+(async () => {
+  await loadData(true);
+  restoreScrollPosition();
+  const resumed = await resumeCrawlIfActive();
+  if (!resumed) {
+    maybeAutoCrawlOnOpen();
+  }
+})();
+  
   </script>
 </body>
 </html>
