@@ -953,25 +953,42 @@
       }
     }
 
-    function markRead(postId, shouldRender = true) {
-      if (!readSet.has(postId)) {
-        readSet.add(postId);
-        const arr = Array.from(readSet).slice(-1000);
-        readSet = new Set(arr);
-        localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(arr));
-        if (shouldRender) render();
-      }
-    }
+async function markRead(postId, shouldRender = true) {
+  const post = posts.find(p => p.id === postId);
+  if (post) post.is_read = true;
 
-    function syncReadStorageWithPosts(currentPosts) {
-      if (!currentPosts.length) return;
-      const validIds = new Set(currentPosts.map(p => p.id));
-      const pruned = Array.from(readSet).filter(id => validIds.has(id));
-      if (pruned.length !== readSet.size) {
-        readSet = new Set(pruned);
-        localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(pruned));
-      }
+  if (!readSet.has(postId)) {
+    readSet.add(postId);
+    const arr = Array.from(readSet).slice(-1000);
+    readSet = new Set(arr);
+    localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(arr));
+    if (shouldRender) render();
+
+    // Supabase DB에 읽음 상태 비동기 동기화 (PC ↔ 스마트폰 공유)
+    try {
+      await db.from("dc_posts").update({ is_read: true }).eq("id", postId);
+    } catch (e) {
+      console.warn("읽음 동기화 실패:", e);
     }
+  }
+}
+
+function syncReadStorageWithPosts(currentPosts) {
+  if (!currentPosts.length) return;
+  const validIds = new Set(currentPosts.map(p => p.id));
+
+  // 기존 로컬 읽음 기록 중 유효한 글 유지
+  const merged = new Set(Array.from(readSet).filter(id => validIds.has(id)));
+
+  // Supabase DB에서 is_read=true 인 글들을 로컬 readSet에 합침
+  currentPosts.forEach(p => {
+    if (p.is_read) merged.add(p.id);
+  });
+
+  const arr = Array.from(merged).slice(-1000);
+  readSet = new Set(arr);
+  localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(arr));
+}
 
     function toggleUnread(el) {
       onlyUnread = !onlyUnread;
